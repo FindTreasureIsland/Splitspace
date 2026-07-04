@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -11,6 +11,7 @@ import type {
   ClaudeChatMessage,
   ClaudeSendRequest,
   ClaudeStreamEvent,
+  OpenMarkdownDocumentResult,
   PersistedSessionState,
   TerminalCloseRequest,
   TerminalOpenRequest,
@@ -23,6 +24,7 @@ import { snapshot } from './fixture.js';
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const isDev = process.env.VITE_DEV_SERVER_URL !== undefined || process.env.NODE_ENV === 'development';
+const appIconPath = isDev ? path.join(dirname, '../../public/splitspace-logo.png') : path.join(dirname, '../renderer/splitspace-logo.png');
 
 type TerminalSession = {
   terminal: IPty;
@@ -38,6 +40,7 @@ function createWindow() {
     minWidth: 1160,
     minHeight: 760,
     title: 'Splitspace',
+    icon: appIconPath,
     titleBarStyle: 'hiddenInset',
     backgroundColor: '#fbfaf7',
     webPreferences: {
@@ -56,10 +59,36 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (existsSync(appIconPath)) {
+    app.dock?.setIcon(appIconPath);
+  }
+
   ipcMain.handle('splitspace:getSnapshot', () => snapshot);
   ipcMain.handle('splitspace:sessions:get', () => readSessionState());
   ipcMain.handle('splitspace:sessions:save', (_, state: PersistedSessionState) => {
     writeSessionState(state);
+  });
+  ipcMain.handle('splitspace:markdown:open', async (): Promise<OpenMarkdownDocumentResult> => {
+    const result = await dialog.showOpenDialog({
+      title: '打开 Markdown 文档',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Markdown', extensions: ['md', 'markdown', 'mdown'] },
+        { name: 'Text', extensions: ['txt'] }
+      ]
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true };
+    }
+
+    const filePath = result.filePaths[0];
+    return {
+      canceled: false,
+      path: filePath,
+      title: path.basename(filePath),
+      markdown: readFileSync(filePath, 'utf8')
+    };
   });
   ipcMain.handle('splitspace:claude:send', (event, request: ClaudeSendRequest) => {
     const runId = request.runId || randomUUID();

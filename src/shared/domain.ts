@@ -124,6 +124,13 @@ export interface TerminalOutputEvent {
   type?: 'stdout' | 'stderr' | 'system';
 }
 
+export interface OpenMarkdownDocumentResult {
+  canceled: boolean;
+  path?: string;
+  title?: string;
+  markdown?: string;
+}
+
 export interface PersistedSessionState {
   version: 1;
   sessions: unknown[];
@@ -142,6 +149,7 @@ export interface SplitspaceApi {
   terminalResize: (request: TerminalResizeRequest) => Promise<void>;
   terminalClose: (request: TerminalCloseRequest) => Promise<void>;
   onTerminalOutput: (handler: (event: TerminalOutputEvent) => void) => () => void;
+  openMarkdownDocument: () => Promise<OpenMarkdownDocumentResult>;
 }
 
 declare global {
