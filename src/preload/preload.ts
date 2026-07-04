@@ -3,6 +3,7 @@ import type {
   ClaudeSendRequest,
   ClaudeSendResponse,
   ClaudeStreamEvent,
+  OpenMarkdownDocumentResult,
   PersistedSessionState,
   SplitspaceApi,
   SplitspaceSnapshot,
@@ -32,7 +33,8 @@ const api: SplitspaceApi = {
     const listener = (_: Electron.IpcRendererEvent, event: TerminalOutputEvent) => handler(event);
     ipcRenderer.on('splitspace:terminal:output', listener);
     return () => ipcRenderer.off('splitspace:terminal:output', listener);
-  }
+  },
+  openMarkdownDocument: () => ipcRenderer.invoke('splitspace:markdown:open') as Promise<OpenMarkdownDocumentResult>
 };
 
 contextBridge.exposeInMainWorld('splitspace', api);

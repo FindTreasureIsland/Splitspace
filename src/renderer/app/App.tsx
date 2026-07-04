@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import rehypeSanitize from 'rehype-sanitize';
 import '@uiw/react-markdown-preview/markdown.css';
 import claudeLogo from '../assets/claude-color.png';
+import splitspaceLogo from '../assets/splitspace-logo.png';
 import type { Terminal as XtermTerminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import {
@@ -11,6 +12,8 @@ import {
   ChevronUp,
   Circle,
   Copy,
+  Edit3,
+  Eye,
   ExternalLink,
   FileCode2,
   FileText,
@@ -18,7 +21,9 @@ import {
   FolderOpen,
   FolderPlus,
   ListChecks,
+  ListTree,
   Maximize2,
+  MessageCircle,
   MessageSquare,
   MessageSquarePlus,
   Minimize2,
@@ -32,7 +37,6 @@ import {
   Search,
   Send,
   Settings,
-  ShieldCheck,
   SquareTerminal,
   Workflow,
   X,
@@ -98,6 +102,7 @@ type PreviewTab = {
   badge: string;
   description: string;
   markdown: string;
+  isEmpty?: boolean;
 };
 
 type PreviewAnnotation = {
@@ -110,6 +115,7 @@ type PreviewAnnotation = {
 
 type PreviewAnnotationDraft = {
   tabId: string;
+  annotationId?: string;
   lineRange: { startLine: number; endLine: number };
   body: string;
 } | null;
@@ -152,7 +158,19 @@ const sidebarResizeLimits = {
   rightMaxRatioWhenLeftCollapsed: 0.7
 };
 
+const rightSidebarAutoCollapseWidth = 1180;
+
 const sessionPersistenceKey = 'splitspace.sessions.v1';
+
+const emptyMarkdownTab: PreviewTab = {
+  id: 'empty-markdown',
+  title: '未打开文档',
+  path: '请选择 Markdown 文档',
+  badge: 'Markdown',
+  description: '空白 Markdown 编辑器',
+  markdown: '',
+  isEmpty: true
+};
 
 const slashItems: SlashItem[] = [
   {
@@ -290,8 +308,9 @@ export function App() {
   const [sessions, setSessions] = useState<UiSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [openSessionTabIds, setOpenSessionTabIds] = useState<string[]>([]);
-  const [openPreviewTabIds, setOpenPreviewTabIds] = useState<string[]>(['agents', 'architecture', 'mvp']);
-  const [activePreviewTabId, setActivePreviewTabId] = useState('agents');
+  const [openedMarkdownTabs, setOpenedMarkdownTabs] = useState<PreviewTab[]>([]);
+  const [openPreviewTabIds, setOpenPreviewTabIds] = useState<string[]>([emptyMarkdownTab.id]);
+  const [activePreviewTabId, setActivePreviewTabId] = useState(emptyMarkdownTab.id);
   const [previewAnnotations, setPreviewAnnotations] = useState<PreviewAnnotation[]>([]);
   const [previewAnnotationDraft, setPreviewAnnotationDraft] = useState<PreviewAnnotationDraft>(null);
   const [isLeftSidebarCollapsed, setIsLeftSidebarCollapsed] = useState(false);
@@ -326,6 +345,22 @@ export function App() {
       window.removeEventListener('resize', clampRightSidebarWidth);
     };
   }, [isLeftSidebarCollapsed, isRightSidebarCollapsed]);
+
+  useEffect(() => {
+    const collapseRightSidebarOnNarrowWindow = () => {
+      if (window.innerWidth < rightSidebarAutoCollapseWidth) {
+        setIsRightSidebarMaximized(false);
+        setIsRightSidebarCollapsed(true);
+      }
+    };
+
+    collapseRightSidebarOnNarrowWindow();
+    window.addEventListener('resize', collapseRightSidebarOnNarrowWindow);
+
+    return () => {
+      window.removeEventListener('resize', collapseRightSidebarOnNarrowWindow);
+    };
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -425,7 +460,7 @@ export function App() {
   const filteredSessions = sessions.filter((session) => session.title.toLowerCase().includes(query.toLowerCase()));
   const isNewTaskEmpty = Boolean(activeSession?.isNewTask && activeSession.messages.length === 0);
   const activeSessionRunId = activeSession ? activeRunIds[activeSession.id] : undefined;
-  const previewTabs = useMemo(() => buildPreviewTabs(snapshot.documentPreview), [snapshot.documentPreview]);
+  const previewTabs = useMemo(() => [emptyMarkdownTab, ...openedMarkdownTabs], [openedMarkdownTabs]);
   const openPreviewTabs = openPreviewTabIds.map((id) => previewTabs.find((tab) => tab.id === id)).filter(Boolean) as PreviewTab[];
   const activePreviewTab = openPreviewTabs.find((tab) => tab.id === activePreviewTabId) ?? openPreviewTabs[0];
 
@@ -446,12 +481,12 @@ export function App() {
   };
 
   const closePreviewTab = (tabId: string) => {
-    const fallbackId = openPreviewTabIds.find((id) => id !== tabId) ?? '';
+    const fallbackId = openPreviewTabIds.find((id) => id !== tabId) ?? emptyMarkdownTab.id;
     setOpenPreviewTabIds((current) => {
       const next = current.filter((id) => id !== tabId);
-      return next.length > 0 ? next : current;
+      return next.length > 0 ? next : [emptyMarkdownTab.id];
     });
-    if (activePreviewTabId === tabId && fallbackId) {
+    if (activePreviewTabId === tabId) {
       setActivePreviewTabId(fallbackId);
     }
     if (previewAnnotationDraft?.tabId === tabId) {
@@ -459,12 +494,69 @@ export function App() {
     }
   };
 
+  const openMarkdownDocument = async () => {
+    if (!window.splitspace) {
+      return;
+    }
+
+    const result = await window.splitspace.openMarkdownDocument();
+    if (result.canceled || !result.path) {
+      return;
+    }
+
+    const nextTab: PreviewTab = {
+      id: `markdown:${result.path}`,
+      title: result.title ?? result.path.split('/').pop() ?? 'Markdown 文档',
+      path: result.path,
+      badge: 'Markdown',
+      description: '本地 Markdown 文档',
+      markdown: result.markdown ?? ''
+    };
+
+    setOpenedMarkdownTabs((current) => {
+      const existingIndex = current.findIndex((tab) => tab.id === nextTab.id);
+      if (existingIndex === -1) {
+        return [...current, nextTab];
+      }
+      const next = [...current];
+      next[existingIndex] = nextTab;
+      return next;
+    });
+    setOpenPreviewTabIds((current) => (current.includes(nextTab.id) ? current : [...current, nextTab.id]));
+    setActivePreviewTabId(nextTab.id);
+    setRightPanelMode('preview');
+    setIsRightSidebarMaximized(false);
+    setIsRightSidebarCollapsed(false);
+  };
+
   const startPreviewAnnotation = (tabId: string, lineRange: { startLine: number; endLine: number }) => {
-    setPreviewAnnotationDraft({ tabId, lineRange, body: '' });
+    const existingAnnotation = previewAnnotations.find(
+      (annotation) =>
+        annotation.tabId === tabId &&
+        annotation.lineRange.startLine === lineRange.startLine &&
+        annotation.lineRange.endLine === lineRange.endLine
+    );
+    setPreviewAnnotationDraft({
+      tabId,
+      annotationId: existingAnnotation?.id,
+      lineRange,
+      body: existingAnnotation?.body ?? ''
+    });
   };
 
   const confirmPreviewAnnotation = () => {
     if (!previewAnnotationDraft?.body.trim()) {
+      return;
+    }
+    if (previewAnnotationDraft.annotationId) {
+      setPreviewAnnotations((current) =>
+        current.map((annotation) =>
+          annotation.id === previewAnnotationDraft.annotationId
+            ? { ...annotation, body: previewAnnotationDraft.body.trim(), createdAt: '刚刚更新' }
+            : annotation
+        )
+      );
+      setPreviewAnnotationDraft(null);
       return;
     }
     setPreviewAnnotations((current) => [
@@ -623,6 +715,7 @@ export function App() {
         onCreateSessionTab={createTask}
         onSelectPreviewTab={setActivePreviewTabId}
         onClosePreviewTab={closePreviewTab}
+        onOpenMarkdownDocument={openMarkdownDocument}
         onToggleLeftSidebar={() => setIsLeftSidebarCollapsed((collapsed) => !collapsed)}
         onToggleRightSidebar={() => {
           setIsRightSidebarMaximized(false);
@@ -671,6 +764,7 @@ export function App() {
           onCancelDraft={() => setPreviewAnnotationDraft(null)}
           onConfirmDraft={confirmPreviewAnnotation}
           onRemoveAnnotation={(annotationId) => setPreviewAnnotations((current) => current.filter((annotation) => annotation.id !== annotationId))}
+          onOpenDocument={openMarkdownDocument}
         />
       )}
     </main>
@@ -911,6 +1005,7 @@ function TitleBar({
   onCreateSessionTab,
   onSelectPreviewTab,
   onClosePreviewTab,
+  onOpenMarkdownDocument,
   onToggleLeftSidebar,
   onToggleRightSidebar,
   onToggleRightSidebarMaximized,
@@ -929,6 +1024,7 @@ function TitleBar({
   onCreateSessionTab: () => void;
   onSelectPreviewTab: (tabId: string) => void;
   onClosePreviewTab: (tabId: string) => void;
+  onOpenMarkdownDocument: () => void;
   onToggleLeftSidebar: () => void;
   onToggleRightSidebar: () => void;
   onToggleRightSidebarMaximized: () => void;
@@ -1013,6 +1109,9 @@ function TitleBar({
                 </span>
               </button>
             ))}
+            <button className="toolbar-button document-open-button" aria-label="打开 Markdown 文档" title="打开 Markdown 文档" type="button" onClick={onOpenMarkdownDocument}>
+              <FolderOpen size={15} />
+            </button>
           </nav>
         )}
         {!isRightSidebarCollapsed && rightPanelMode === 'terminal' && (
@@ -1107,9 +1206,28 @@ function LeftNavigation({
   };
 
   const sessionsByProject = (projectLabel: string) => sessions.filter((session) => (session.projectLabel ?? 'Splitspace') === projectLabel);
+  const activeSessionProjectLabel = sessions.find((session) => session.id === activeSessionId)?.projectLabel ?? 'Splitspace';
+
+  useEffect(() => {
+    if (!activeSessionProjectLabel) {
+      return;
+    }
+    setExpandedProjects((current) => {
+      if (current.has(activeSessionProjectLabel)) {
+        return current;
+      }
+      const next = new Set(current);
+      next.add(activeSessionProjectLabel);
+      return next;
+    });
+  }, [activeSessionProjectLabel]);
 
   return (
     <aside className="left-nav">
+      <div className="product-brand">
+        <img src={splitspaceLogo} alt="Splitspace" />
+        <span>Splitspace</span>
+      </div>
       <div className="primary-actions">
         <button className="nav-action" onClick={() => onCreateTask('Splitspace')}>
           <MessageSquarePlus size={15} />
@@ -1596,7 +1714,8 @@ function RulePreview({
   onDraftChange,
   onCancelDraft,
   onConfirmDraft,
-  onRemoveAnnotation
+  onRemoveAnnotation,
+  onOpenDocument
 }: {
   tab: PreviewTab;
   annotations: PreviewAnnotation[];
@@ -1606,58 +1725,136 @@ function RulePreview({
   onCancelDraft: () => void;
   onConfirmDraft: () => void;
   onRemoveAnnotation: (annotationId: string) => void;
+  onOpenDocument: () => void;
 }) {
-  const blocks = useMemo(() => splitMarkdownBlocks(tab.markdown), [tab.markdown]);
-  const annotatedLineCount = annotations.length;
+  const [mode, setMode] = useState<'preview' | 'edit'>(tab.isEmpty ? 'edit' : 'preview');
+  const [showOutline, setShowOutline] = useState(false);
+  const [showCopyMenu, setShowCopyMenu] = useState(false);
+  const [isWrapEnabled, setIsWrapEnabled] = useState(true);
+  const [markdownValue, setMarkdownValue] = useState(tab.markdown);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    setMarkdownValue(tab.markdown);
+    setMode(tab.isEmpty ? 'edit' : 'preview');
+    setShowOutline(false);
+    setShowCopyMenu(false);
+  }, [tab.id, tab.markdown, tab.isEmpty]);
+
+  const outline = useMemo(() => extractMarkdownOutline(markdownValue), [markdownValue]);
+  const markdownStats = useMemo(() => getMarkdownStats(markdownValue), [markdownValue]);
+  const breadcrumbPath = useMemo(() => formatBreadcrumbPath(tab.path), [tab.path]);
+  const annotationCount = annotations.length;
+
+  const copyMarkdown = () => {
+    void navigator.clipboard?.writeText(markdownValue);
+    setShowCopyMenu(false);
+  };
+
+  const copyPath = () => {
+    void navigator.clipboard?.writeText(tab.path);
+    setShowCopyMenu(false);
+  };
 
   return (
     <aside className="rule-preview">
-      <div className="preview-topline file-preview-topline">
-        <span>{tab.path}</span>
-        <div>
-          <button><Copy size={14} /></button>
-          <button><ExternalLink size={14} /></button>
-        </div>
-      </div>
-
-      <section className="file-preview-header-card">
-        <div>
-          <p>{tab.badge}</p>
+      <header className="markdown-window-header">
+        <div className="markdown-header-title-block">
           <h2>{tab.title}</h2>
-          <span>{tab.description}</span>
+          <p title={breadcrumbPath}>{breadcrumbPath}</p>
         </div>
-        <div className="file-preview-meta">
-          <span>Markdown</span>
-          <span>{blocks.length} blocks</span>
-          <span>{annotatedLineCount} comments</span>
+        <div className="markdown-header-actions">
+          <button type="button" className="markdown-open-document-button" onClick={onOpenDocument}>
+            <FolderOpen size={14} />
+            <span>打开</span>
+          </button>
+          <span>{tab.badge}</span>
+          <div className="markdown-copy-menu-wrap">
+            <button
+              type="button"
+              className={`markdown-header-icon-button ${showCopyMenu ? 'active' : ''}`}
+              onClick={() => setShowCopyMenu((open) => !open)}
+              aria-label="打开拷贝菜单"
+              title="拷贝"
+            >
+              <Copy size={14} />
+            </button>
+            {showCopyMenu && (
+              <div className="markdown-copy-popover" role="menu">
+                <button type="button" role="menuitem" onClick={copyPath}>拷贝路径</button>
+                <button type="button" role="menuitem" onClick={copyMarkdown}>拷贝内容</button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={isWrapEnabled}
+                  onClick={() => setIsWrapEnabled((enabled) => !enabled)}
+                >
+                  <span>自动换行</span>
+                  <span className={`copy-menu-switch ${isWrapEnabled ? 'on' : ''}`} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+          <button type="button" className="markdown-header-icon-button" aria-label="用外部软件打开" title="用外部软件打开">
+            <ExternalLink size={14} />
+          </button>
+        </div>
+      </header>
+
+      <section className="markdown-window-body" aria-label={`${tab.title} Markdown ${mode}`}>
+        {showOutline && (
+          <FloatingMarkdownOutline outline={outline} onClose={() => setShowOutline(false)} />
+        )}
+        <div className="markdown-document-scroll">
+          {mode === 'edit' ? (
+            <textarea
+              ref={editorRef}
+              className={`markdown-editor-textarea ${isWrapEnabled ? 'wrap-enabled' : 'wrap-disabled'}`}
+              value={markdownValue}
+              wrap={isWrapEnabled ? 'soft' : 'off'}
+              onChange={(event) => setMarkdownValue(event.target.value)}
+              placeholder="点击打开按钮选择 Markdown 文档，也可以先在这里输入内容。"
+              aria-label={`${tab.title} Markdown 编辑器`}
+            />
+          ) : (
+            <ContinuousMarkdownPreview
+              tabId={tab.id}
+              markdown={markdownValue}
+              isWrapEnabled={isWrapEnabled}
+              annotations={annotations}
+              annotationDraft={annotationDraft}
+              onStartAnnotation={onStartAnnotation}
+              onDraftChange={onDraftChange}
+              onCancelDraft={onCancelDraft}
+              onConfirmDraft={onConfirmDraft}
+              onRemoveAnnotation={onRemoveAnnotation}
+            />
+          )}
         </div>
       </section>
 
-      <section className="file-markdown-preview" aria-label={`${tab.title} Markdown preview`}>
-        {blocks.map((block) => (
-          <MarkdownPreviewBlock
-            key={`${tab.id}-${block.startLine}-${block.endLine}`}
-            block={block}
-            annotations={annotations.filter((annotation) => annotation.lineRange.endLine >= block.startLine && annotation.lineRange.endLine <= block.endLine)}
-            annotationDraft={
-              annotationDraft && annotationDraft.lineRange.endLine >= block.startLine && annotationDraft.lineRange.endLine <= block.endLine
-                ? annotationDraft
-                : null
-            }
-            onStartAnnotation={() => onStartAnnotation(tab.id, { startLine: block.startLine, endLine: block.endLine })}
-            onDraftChange={onDraftChange}
-            onCancelDraft={onCancelDraft}
-            onConfirmDraft={onConfirmDraft}
-            onRemoveAnnotation={onRemoveAnnotation}
-          />
-        ))}
-      </section>
-
-      <footer className="preview-footer">
-        <span><PanelRightOpen size={14} /> Markdown preview</span>
-        <div>
-          <button>Copy path</button>
-          <button className="primary">Open file</button>
+      <footer className="markdown-window-footer">
+        <div className="markdown-footer-stats">
+          <span>{markdownStats.lines} 行</span>
+          <span>{markdownStats.characters} 字</span>
+          <span>{annotationCount} 条批注</span>
+        </div>
+        <div className="markdown-footer-actions">
+          <button type="button" onClick={copyMarkdown} aria-label="复制 Markdown 内容" title="复制 Markdown 内容">
+            <Copy size={14} />
+          </button>
+          <button type="button" onClick={() => setMode((current) => (current === 'preview' ? 'edit' : 'preview'))} aria-label="切换编辑预览" title="切换编辑预览">
+            {mode === 'preview' ? <Edit3 size={14} /> : <Eye size={14} />}
+          </button>
+          <button
+            type="button"
+            className={showOutline ? 'active' : ''}
+            onClick={() => setShowOutline((visible) => !visible)}
+            aria-label="显示或隐藏大纲"
+            title="显示或隐藏大纲"
+          >
+            <ListTree size={14} />
+          </button>
         </div>
       </footer>
     </aside>
@@ -1791,6 +1988,7 @@ function TerminalSidebar({ activeWorkspace }: { activeWorkspace: Workspace | und
 }
 
 type MarkdownBlock = {
+  type: 'content' | 'blank';
   startLine: number;
   endLine: number;
   content: string;
@@ -1802,28 +2000,253 @@ function splitMarkdownBlocks(markdown: string): MarkdownBlock[] {
   let blockStart = 0;
   let cursor = 0;
 
-  const pushBlock = (endExclusive: number) => {
-    const contentLines = lines.slice(blockStart, endExclusive);
-    const content = contentLines.join('\n').trim();
-    if (content) {
-      blocks.push({ startLine: blockStart + 1, endLine: endExclusive, content });
+  const pushContentBlock = (endExclusive: number) => {
+    if (endExclusive <= blockStart) {
+      return;
     }
+    const content = lines.slice(blockStart, endExclusive).join('\n').trim();
+    if (!content) {
+      return;
+    }
+    blocks.push({ type: 'content', startLine: blockStart + 1, endLine: endExclusive, content });
   };
 
-  while (cursor <= lines.length) {
-    const isBoundary = cursor === lines.length || lines[cursor].trim() === '';
-    if (isBoundary) {
-      pushBlock(cursor);
+  while (cursor < lines.length) {
+    const isBlankLine = lines[cursor].trim() === '';
+    if (isBlankLine) {
+      pushContentBlock(cursor);
+      blocks.push({ type: 'blank', startLine: cursor + 1, endLine: cursor + 1, content: '' });
       blockStart = cursor + 1;
     }
     cursor += 1;
   }
 
-  return blocks.length > 0 ? blocks : [{ startLine: 1, endLine: 1, content: markdown }];
+  pushContentBlock(lines.length);
+
+  return blocks.length > 0 ? blocks : [{ type: 'blank', startLine: 1, endLine: 1, content: '' }];
 }
 
 function formatLineRange(lineRange: { startLine: number; endLine: number }) {
   return lineRange.startLine === lineRange.endLine ? `L${lineRange.startLine}` : `L${lineRange.startLine}-L${lineRange.endLine}`;
+}
+
+function formatLineRangeWithCount(lineRange: { startLine: number; endLine: number }) {
+  const selectedLineCount = Math.max(1, lineRange.endLine - lineRange.startLine + 1);
+  return `${formatLineRange(lineRange)} · ${selectedLineCount} 行`;
+}
+
+function getMarkdownStats(markdown: string) {
+  return {
+    lines: getMarkdownLineCount(markdown),
+    characters: markdown.replace(/\s/g, '').length
+  };
+}
+
+function getMarkdownLineCount(markdown: string) {
+  return Math.max(1, markdown.split(/\r?\n/).length);
+}
+
+function extractMarkdownOutline(markdown: string) {
+  return markdown
+    .split('\n')
+    .map((line, index) => {
+      const match = /^(#{1,6})\s+(.+)$/.exec(line.trim());
+      if (!match) {
+        return null;
+      }
+      return {
+        level: match[1].length,
+        text: match[2].replace(/[#*_`]/g, '').trim(),
+        line: index + 1
+      };
+    })
+    .filter(Boolean) as Array<{ level: number; text: string; line: number }>;
+}
+
+function formatBreadcrumbPath(path: string) {
+  const normalizedPath = path.replace(/^\.?\//, '').trim();
+  const splitspaceIndex = normalizedPath.lastIndexOf('/Splitspace/');
+  const relativePath = splitspaceIndex >= 0 ? normalizedPath.slice(splitspaceIndex + '/Splitspace/'.length) : normalizedPath;
+  const segments = relativePath.split('/').map((segment) => segment.trim()).filter(Boolean);
+  return segments.length > 0 ? segments.join(' > ') : path;
+}
+
+function FloatingMarkdownOutline({ outline, onClose }: { outline: Array<{ level: number; text: string; line: number }>; onClose: () => void }) {
+  return (
+    <aside className="markdown-outline-floating" aria-label="Markdown 浮动大纲">
+      <div className="markdown-outline-floating-head">
+        <strong>大纲</strong>
+        <button type="button" onClick={onClose} aria-label="关闭大纲">
+          <X size={12} />
+        </button>
+      </div>
+      <div className="markdown-outline-floating-list">
+        {outline.length > 0 ? (
+          outline.map((item) => (
+            <a key={`${item.line}-${item.text}`} style={{ paddingLeft: `${Math.max(0, item.level - 1) * 10}px` }} href={`#md-line-${item.line}`}>
+              {item.text}
+            </a>
+          ))
+        ) : (
+          <span>暂无标题</span>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function ContinuousMarkdownPreview({
+  tabId,
+  markdown,
+  isWrapEnabled,
+  annotations,
+  annotationDraft,
+  onStartAnnotation,
+  onDraftChange,
+  onCancelDraft,
+  onConfirmDraft,
+  onRemoveAnnotation
+}: {
+  tabId: string;
+  markdown: string;
+  isWrapEnabled: boolean;
+  annotations: PreviewAnnotation[];
+  annotationDraft: PreviewAnnotationDraft;
+  onStartAnnotation: (tabId: string, lineRange: { startLine: number; endLine: number }) => void;
+  onDraftChange: (body: string) => void;
+  onCancelDraft: () => void;
+  onConfirmDraft: () => void;
+  onRemoveAnnotation: (annotationId: string) => void;
+}) {
+  const paragraphs = useMemo(() => splitMarkdownBlocks(markdown), [markdown]);
+
+  return (
+    <div className={`continuous-markdown-preview ${isWrapEnabled ? 'wrap-enabled' : 'wrap-disabled'}`}>
+      <article className="markdown-continuous-document">
+        {paragraphs.map((paragraph) => {
+          const paragraphAnnotations = paragraph.type === 'content'
+            ? annotations.filter((annotation) => annotation.lineRange.startLine === paragraph.startLine && annotation.lineRange.endLine === paragraph.endLine)
+            : [];
+          const paragraphDraft = paragraph.type === 'content' && annotationDraft && annotationDraft.lineRange.startLine === paragraph.startLine && annotationDraft.lineRange.endLine === paragraph.endLine
+              ? annotationDraft
+              : null;
+
+          return (
+            <MarkdownParagraphPreview
+              key={`${tabId}-${paragraph.startLine}-${paragraph.endLine}`}
+              paragraph={paragraph}
+              annotations={paragraphAnnotations}
+              annotationDraft={paragraphDraft}
+              onStartAnnotation={() => {
+                if (paragraph.type === 'content') {
+                  onStartAnnotation(tabId, { startLine: paragraph.startLine, endLine: paragraph.endLine });
+                }
+              }}
+              onDraftChange={onDraftChange}
+              onCancelDraft={onCancelDraft}
+              onConfirmDraft={onConfirmDraft}
+              onRemoveAnnotation={onRemoveAnnotation}
+            />
+          );
+        })}
+      </article>
+    </div>
+  );
+}
+
+function MarkdownParagraphPreview({
+  paragraph,
+  annotations,
+  annotationDraft,
+  onStartAnnotation,
+  onDraftChange,
+  onCancelDraft,
+  onConfirmDraft,
+  onRemoveAnnotation
+}: {
+  paragraph: MarkdownBlock;
+  annotations: PreviewAnnotation[];
+  annotationDraft: PreviewAnnotationDraft;
+  onStartAnnotation: () => void;
+  onDraftChange: (body: string) => void;
+  onCancelDraft: () => void;
+  onConfirmDraft: () => void;
+  onRemoveAnnotation: (annotationId: string) => void;
+}) {
+  const visibleAnnotations = annotationDraft?.annotationId
+    ? annotations.filter((annotation) => annotation.id !== annotationDraft.annotationId)
+    : annotations;
+  const lineNumbers = Array.from({ length: paragraph.endLine - paragraph.startLine + 1 }, (_, index) => paragraph.startLine + index);
+
+  return (
+    <section
+      className={`markdown-paragraph-preview ${paragraph.type === 'blank' ? 'blank' : ''}`}
+      aria-label={`Markdown ${formatLineRange(paragraph)}`}
+      data-source-line-start={paragraph.startLine}
+      data-source-line-end={paragraph.endLine}
+    >
+      <div className="markdown-line-gutter-block" aria-hidden="true">
+        {lineNumbers.map((lineNumber) => <span key={lineNumber} id={`md-line-${lineNumber}`}>{lineNumber}</span>)}
+      </div>
+      <div className="markdown-paragraph-body">
+        {paragraph.type === 'content' ? (
+          <>
+            <button
+              type="button"
+              className="paragraph-annotation-button"
+              onClick={onStartAnnotation}
+              aria-label={`批注 ${formatLineRange(paragraph)}`}
+              title={`批注 ${formatLineRange(paragraph)}`}
+            >
+              批注
+            </button>
+            <div className="file-markdown-block-body splitspace-md-editor-preview" data-color-mode="light">
+              <Suspense fallback={<div className="markdown-preview-loading">正在加载 Markdown 预览…</div>}>
+                <MarkdownPreview source={paragraph.content} />
+              </Suspense>
+            </div>
+          </>
+        ) : (
+          <div className="markdown-blank-line" aria-hidden="true" />
+        )}
+        {annotationDraft ? (
+          <PreviewAnnotationDraftEditor
+            draft={annotationDraft}
+            onBodyChange={onDraftChange}
+            onCancel={onCancelDraft}
+            onConfirm={onConfirmDraft}
+          />
+        ) : null}
+        {visibleAnnotations.length > 0 && (
+          <div className="paragraph-annotations">
+            {visibleAnnotations.map((annotation) => (
+              <InlineAnnotationCard key={annotation.id} annotation={annotation} onRemove={onRemoveAnnotation} />
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function InlineAnnotationCard({ annotation, onRemove }: { annotation: PreviewAnnotation; onRemove: (annotationId: string) => void }) {
+  return (
+    <div className="inline-annotation-card" role="note">
+      <div className="fvp-annotation-marker-head">
+        <span className="fvp-annotation-title">
+          <MessageCircle size={13} /> 批注
+        </span>
+        <span className="fvp-annotation-marker-tools">
+          <code>{formatLineRangeWithCount(annotation.lineRange)}</code>
+          <button type="button" className="fvp-annotation-remove" onClick={() => onRemove(annotation.id)} aria-label="删除批注">
+            <X size={11} />
+          </button>
+        </span>
+      </div>
+      <p>{annotation.body}</p>
+      <small>{annotation.createdAt}</small>
+    </div>
+  );
 }
 
 function MarkdownPreviewBlock({
@@ -1846,7 +2269,12 @@ function MarkdownPreviewBlock({
   onRemoveAnnotation: (annotationId: string) => void;
 }) {
   return (
-    <article className="fvp-markdown-annotatable-block splitspace-markdown-block" data-source-line-start={block.startLine} data-source-line-end={block.endLine}>
+    <article
+      className="fvp-markdown-annotatable-block splitspace-markdown-block"
+      id={`md-line-${block.startLine}`}
+      data-source-line-start={block.startLine}
+      data-source-line-end={block.endLine}
+    >
       <button
         type="button"
         className="fvp-markdown-annotation-button"
@@ -1877,22 +2305,37 @@ function MarkdownPreviewBlock({
 }
 
 function PreviewAnnotationMarker({ annotation, onRemove }: { annotation: PreviewAnnotation; onRemove: (annotationId: string) => void }) {
+  const [isOpen, setIsOpen] = useState(false);
+
   return (
-    <div className="fvp-annotation-marker" role="note">
-      <div className="fvp-annotation-marker-head">
-        <span className="fvp-annotation-title">
-          <MessageSquare size={13} />
-          批注
-        </span>
-        <span className="fvp-annotation-marker-tools">
-          <code>{formatLineRange(annotation.lineRange)}</code>
-          <button type="button" className="fvp-annotation-remove" onClick={() => onRemove(annotation.id)} aria-label="删除批注">
-            <X size={11} />
-          </button>
-        </span>
-      </div>
-      <p>{annotation.body}</p>
-      <small>{annotation.createdAt}</small>
+    <div className="fvp-annotation-pin" role="note">
+      <button
+        type="button"
+        className={`fvp-annotation-pin-button ${isOpen ? 'active' : ''}`}
+        onClick={() => setIsOpen((open) => !open)}
+        aria-label={`查看 ${formatLineRange(annotation.lineRange)} 批注`}
+        title={`查看 ${formatLineRange(annotation.lineRange)} 批注`}
+      >
+        <MessageCircle size={14} />
+      </button>
+      {isOpen && (
+        <div className="fvp-annotation-popover">
+          <div className="fvp-annotation-marker-head">
+            <span className="fvp-annotation-title">
+              <MessageCircle size={13} />
+              批注
+            </span>
+            <span className="fvp-annotation-marker-tools">
+              <code>{formatLineRangeWithCount(annotation.lineRange)}</code>
+              <button type="button" className="fvp-annotation-remove" onClick={() => onRemove(annotation.id)} aria-label="删除批注">
+                <X size={11} />
+              </button>
+            </span>
+          </div>
+          <p>{annotation.body}</p>
+          <small>{annotation.createdAt}</small>
+        </div>
+      )}
     </div>
   );
 }
@@ -1913,9 +2356,9 @@ function PreviewAnnotationDraftEditor({
       <div className="fvp-annotation-draft-head">
         <span className="fvp-annotation-title">
           <MessageSquare size={13} />
-          Markdown 预览批注
+          {draft.annotationId ? '编辑批注' : 'Markdown 预览批注'}
         </span>
-        <code>{formatLineRange(draft.lineRange)}</code>
+        <code>{formatLineRangeWithCount(draft.lineRange)}</code>
       </div>
       <textarea
         className="fvp-annotation-draft-input"
@@ -1925,7 +2368,9 @@ function PreviewAnnotationDraftEditor({
       />
       <div className="fvp-annotation-draft-actions">
         <button type="button" className="ghost fvp-action-btn" onClick={onCancel}>取消</button>
-        <button type="button" className="fvp-annotation-submit" disabled={!draft.body.trim()} onClick={onConfirm}>注释</button>
+        <button type="button" className="fvp-annotation-submit" disabled={!draft.body.trim()} onClick={onConfirm}>
+          {draft.annotationId ? '保存修改' : '注释'}
+        </button>
       </div>
     </div>
   );
