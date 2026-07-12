@@ -12,4 +12,10 @@ export class WorkspaceService {
     const workspace = this.workspaces.find((item) => item.id === workspaceId);
     return path.resolve(workspace?.rootPath || process.cwd());
   }
+
+  resolveWorkspaceDisplayPath(workspaceId: string) {
+    const absolutePath = this.resolveWorkspacePath(workspaceId);
+    const base = path.basename(absolutePath) || absolutePath;
+    return `./${base}`;
+  }
 }

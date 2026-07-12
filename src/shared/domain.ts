@@ -18,6 +18,7 @@ export interface Workspace {
   id: string;
   name: string;
   rootPath: string;
+  displayPath?: string;
   ownerId?: string;
   syncState?: WorkspaceSyncState;
   settings?: WorkspaceSettings;

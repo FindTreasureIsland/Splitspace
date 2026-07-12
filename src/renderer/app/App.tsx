@@ -629,19 +629,6 @@ export function App() {
     setIsRightSidebarCollapsed(false);
   };
 
-  const openMarkdownDocument = async () => {
-    if (!window.splitspace) {
-      return;
-    }
-
-    const result = await window.splitspace.openMarkdownDocument();
-    if (result.canceled || !result.path) {
-      return;
-    }
-
-    openMarkdownResult(result);
-  };
-
   const openMarkdownPath = async (documentPath: string) => {
     if (!window.splitspace) {
       return;
@@ -943,7 +930,6 @@ export function App() {
           onCancelDraft={() => setPreviewAnnotationDraft(null)}
           onConfirmDraft={confirmPreviewAnnotation}
           onRemoveAnnotation={(annotationId) => setPreviewAnnotations((current) => current.filter((annotation) => annotation.id !== annotationId))}
-          onOpenDocument={openMarkdownDocument}
           onOpenDirectory={openProjectDirectory}
           onOpenFile={openMarkdownPath}
           onSelectFileNode={selectProjectFileNode}
@@ -2105,7 +2091,6 @@ function RulePreview({
   onCancelDraft,
   onConfirmDraft,
   onRemoveAnnotation,
-  onOpenDocument,
   onOpenDirectory,
   onOpenFile,
   onSelectFileNode
@@ -2120,7 +2105,6 @@ function RulePreview({
   onCancelDraft: () => void;
   onConfirmDraft: () => void;
   onRemoveAnnotation: (annotationId: string) => void;
-  onOpenDocument: () => void;
   onOpenDirectory: (directoryPath: string) => void;
   onOpenFile: (filePath: string) => void;
   onSelectFileNode: (path: string, type: 'file' | 'directory') => void;
@@ -2128,7 +2112,7 @@ function RulePreview({
   const isDirectoryTab = tab.kind === 'directory';
   const [mode, setMode] = useState<'preview' | 'edit'>(tab.isEmpty ? 'edit' : 'preview');
   const [showOutline, setShowOutline] = useState(false);
-  const [showCopyMenu, setShowCopyMenu] = useState(false);
+  const [showDirectoryPopover, setShowDirectoryPopover] = useState(false);
   const [isWrapEnabled, setIsWrapEnabled] = useState(true);
   const [markdownValue, setMarkdownValue] = useState(tab.markdown);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -2137,65 +2121,56 @@ function RulePreview({
     setMarkdownValue(tab.markdown);
     setMode(tab.isEmpty ? 'edit' : 'preview');
     setShowOutline(false);
-    setShowCopyMenu(false);
+    setShowDirectoryPopover(false);
   }, [tab.id, tab.markdown, tab.isEmpty]);
 
   const outline = useMemo(() => extractMarkdownOutline(markdownValue), [markdownValue]);
   const markdownStats = useMemo(() => getMarkdownStats(markdownValue), [markdownValue]);
   const breadcrumbSegments = useMemo(() => getBreadcrumbSegments(tab.path, workspace), [tab.path, workspace]);
   const annotationCount = annotations.length;
+  const directoryTreePath = tab.directoryPath ?? tab.selectedPath ?? normalizeDocumentPath(tab.path, workspace);
 
   const copyMarkdown = () => {
     void navigator.clipboard?.writeText(markdownValue);
-    setShowCopyMenu(false);
-  };
-
-  const copyPath = () => {
-    void navigator.clipboard?.writeText(tab.path);
-    setShowCopyMenu(false);
   };
 
   return (
     <aside className="rule-preview">
       <header className="markdown-window-header">
         <div className="markdown-header-title-block">
-          <h2>{tab.title}</h2>
           <BreadcrumbPath
             segments={breadcrumbSegments}
             onOpenDirectory={onOpenDirectory}
           />
         </div>
         <div className="markdown-header-actions">
-          <button type="button" className="markdown-open-document-button" onClick={onOpenDocument} aria-label="打开 Markdown 文件" title="打开 Markdown 文件">
-            <FolderOpen size={14} />
-          </button>
-          {!isDirectoryTab && <div className="markdown-copy-menu-wrap">
+          <div className="directory-popover-wrap">
             <button
               type="button"
-              className={`markdown-header-icon-button ${showCopyMenu ? 'active' : ''}`}
-              onClick={() => setShowCopyMenu((open) => !open)}
-              aria-label="打开拷贝菜单"
-              title="拷贝"
+              className={`markdown-header-icon-button ${showDirectoryPopover ? 'active' : ''}`}
+              onClick={() => setShowDirectoryPopover((open) => !open)}
+              aria-label="打开目录"
+              title="打开目录"
             >
-              <Copy size={14} />
+              <FolderOpen size={14} />
             </button>
-            {showCopyMenu && (
-              <div className="markdown-copy-popover" role="menu">
-                <button type="button" role="menuitem" onClick={copyPath}>拷贝路径</button>
-                <button type="button" role="menuitem" onClick={copyMarkdown}>拷贝内容</button>
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={isWrapEnabled}
-                  onClick={() => setIsWrapEnabled((enabled) => !enabled)}
-                >
-                  <span>自动换行</span>
-                  <span className={`copy-menu-switch ${isWrapEnabled ? 'on' : ''}`} aria-hidden="true" />
-                </button>
+            {showDirectoryPopover && (
+              <div className="directory-tree-popover" role="dialog" aria-label="当前文件目录树">
+                <ProjectDirectoryPreview
+                  workspace={workspace}
+                  fileNodes={fileNodes}
+                  directoryPath={directoryTreePath}
+                  onOpenDirectory={onOpenDirectory}
+                  onOpenFile={(filePath) => {
+                    setShowDirectoryPopover(false);
+                    onOpenFile(filePath);
+                  }}
+                  onSelectFileNode={onSelectFileNode}
+                />
               </div>
             )}
-          </div>}
-          {!isDirectoryTab && <button type="button" className="markdown-header-icon-button" aria-label="用外部软件打开" title="用外部软件打开">
+          </div>
+          {!isDirectoryTab && <button type="button" className="markdown-header-icon-button" aria-label="外部打开" title="外部打开">
             <ExternalLink size={14} />
           </button>}
         </div>
@@ -2244,9 +2219,9 @@ function RulePreview({
 
       {!isDirectoryTab && <footer className="markdown-window-footer">
         <div className="markdown-footer-stats">
-          <span>{markdownStats.lines} 行</span>
-          <span>{markdownStats.characters} 字</span>
-          <span>{annotationCount} 条批注</span>
+          <span>行数 {markdownStats.lines}</span>
+          <span>字数 {markdownStats.characters}</span>
+          <span>批注 {annotationCount}</span>
         </div>
         <div className="markdown-footer-actions">
           <button type="button" onClick={copyMarkdown} aria-label="复制 Markdown 内容" title="复制 Markdown 内容">
@@ -2272,7 +2247,7 @@ function RulePreview({
 
 function TerminalSidebar({ activeWorkspace }: { activeWorkspace: Workspace | undefined }) {
   const workspaceId = activeWorkspace?.id ?? 'workspace-splitspace';
-  const workspacePath = activeWorkspace?.rootPath ?? '/Users/crio/Documents/GitHub/Splitspace';
+  const workspacePath = activeWorkspace?.displayPath ?? activeWorkspace?.rootPath ?? './Splitspace';
   const terminalId = useMemo(() => `right-sidebar:${workspaceId}`, [workspaceId]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
@@ -2481,10 +2456,12 @@ type BreadcrumbSegment = {
 function getBreadcrumbSegments(pathValue: string, workspace?: Workspace): BreadcrumbSegment[] {
   const normalizedPath = normalizeDocumentPath(pathValue, workspace);
   const segments = normalizedPath.split('/').map((segment) => segment.trim()).filter(Boolean);
+  const workspaceRootPath = workspace?.rootPath?.replace(/\/$/, '');
+  const workspaceRootLabel = workspaceRootPath ? `./${workspaceRootPath.split('/').filter(Boolean).pop() ?? workspace?.name ?? 'Workspace'}` : '';
   if (segments.length === 0) {
-    return [{ label: workspace?.name ?? '当前项目', directoryPath: '', clickable: true }];
+    return [{ label: workspaceRootLabel || workspace?.name || '当前项目', directoryPath: '', clickable: true }];
   }
-  return segments.map((segment, index) => {
+  const relativeSegments = segments.map((segment, index) => {
     const isLast = index === segments.length - 1;
     const directoryPath = isLast ? segments.slice(0, index).join('/') : segments.slice(0, index + 1).join('/');
     return {
@@ -2493,10 +2470,14 @@ function getBreadcrumbSegments(pathValue: string, workspace?: Workspace): Breadc
       clickable: directoryPath !== '' || !isLast
     };
   });
+
+  return workspaceRootLabel
+    ? [{ label: workspaceRootLabel, directoryPath: '', clickable: true }, ...relativeSegments]
+    : relativeSegments;
 }
 
 function normalizeDocumentPath(pathValue: string, workspace?: Workspace) {
-  const trimmedPath = pathValue.replace(/^\.?\//, '').trim();
+  const trimmedPath = pathValue.trim().replace(/^\.\//, '');
   if (workspace?.rootPath && trimmedPath.startsWith(workspace.rootPath)) {
     return trimmedPath.slice(workspace.rootPath.length).replace(/^\//, '');
   }

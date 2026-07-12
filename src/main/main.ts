@@ -120,7 +120,13 @@ function registerIpcHandlers() {
   const syncService = new SyncService(snapshot.syncOutboxItems);
   terminalService = new TerminalService(workspaceService);
 
-  const getSnapshot = () => snapshot;
+  const getSnapshot = () => ({
+    ...snapshot,
+    workspaces: snapshot.workspaces.map((workspace) => ({
+      ...workspace,
+      displayPath: workspaceService.resolveWorkspaceDisplayPath(workspace.id)
+    }))
+  });
   ipcMain.handle('splitspace:getSnapshot', getSnapshot);
   ipcMain.handle('splitspace:workspaces:getSnapshot', getSnapshot);
 

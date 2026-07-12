@@ -1491,11 +1491,11 @@ button {
 
 .markdown-window-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 78px;
-  padding: 14px 16px 12px;
+  min-height: 52px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: #ffffff;
 }
@@ -1528,15 +1528,18 @@ button {
 
 .markdown-breadcrumb-path {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
   margin: 0;
   max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-tertiary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 11px;
   line-height: 1.35;
+  white-space: nowrap;
 }
 
 .markdown-breadcrumb-segment {
@@ -1544,16 +1547,25 @@ button {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  flex: 0 1 auto;
+}
+
+.markdown-breadcrumb-segment:first-child {
+  flex: 0 0 auto;
 }
 
 .markdown-breadcrumb-segment button,
 .markdown-breadcrumb-segment > span:last-child {
-  max-width: 180px;
+  max-width: 100%;
   overflow: hidden;
   color: inherit;
   font: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.markdown-breadcrumb-segment:last-child {
+  flex: 1 1 auto;
 }
 
 .markdown-breadcrumb-segment button {
@@ -1577,6 +1589,36 @@ button {
   flex: 0 0 auto;
   align-items: center;
   gap: 7px;
+}
+
+.directory-popover-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.directory-tree-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  display: flex;
+  width: min(340px, calc(var(--right-sidebar-width) - 32px));
+  height: min(520px, calc(100vh - 120px));
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 22px 64px rgb(15 23 42 / 18%);
+}
+
+.directory-tree-popover .project-directory-browser {
+  width: 100%;
+  min-height: 0;
+  background: #ffffff;
+}
+
+.directory-tree-popover .file-tree-panel {
+  padding: 10px 8px;
 }
 
 .markdown-header-actions > span {
