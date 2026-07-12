@@ -1,60 +1,78 @@
 # Splitspace 系统架构设计
 
-> 生成日期：2026-06-25  
-> 参考来源：`docs/architecture/project-architecture-design.md`、`docs/architecture/functional-inventory.md`、Splitspace 既有产品定位记忆。  
-> 技术方向：重新采用 Electron 技术栈，参考 ccgui 的工作台、AI runtime、工作区、Composer、文件系统与会话管理设计。  
-> MVP 范围：AI 引擎与会话、工作区管理、Composer 与消息流、文件系统、会话管理中心。
+> 更新日期：2026-07-10  
+> 参考来源：`docs/architecture/splitspace-mvp-functional-inventory.md`、Splitspace 产品定位讨论、ccgui 本地多 Agent Runtime Client 参考。  
+> 技术方向：Electron Client + 轻量服务端同步层，兼顾本地 Agent Runtime 与团队共享 Context。  
+> MVP 范围：Workspace、Task、Workspace Context、Agent Runtime、Context Sync、Pi Agent Workspace Summary / QA、Inbox。
 
 ## 1. 产品定位
 
-Splitspace 是面向个人开发者和小团队的 AI-native project space。它不是传统 IM/知识库/项目管理的“大而全协作套件”，也不是面向企业全场景的 agent 平台；第一期应聚焦为：
+Splitspace 是面向 AI-native 团队的新一代协作空间。它不是传统 IM/知识库/项目管理的大而全套件，也不是单纯的本地多 Agent Runtime Client；第一期应聚焦为：
 
-- **统一项目工作区**：一个项目空间里组织代码目录、文件上下文、AI 会话、执行记录和阶段性结论。
-- **AI 驱动信息流，人做裁判**：AI 负责拉取、整理、生成、归档项目相关信息；人负责判断、确认与决策。
-- **本地 CLI Agent 优先**：第一期先接入用户本地已有 CLI/模型运行时，降低后端复杂度和隐私风险。
-- **可迁移到团队协作**：架构预留账户、同步、团队空间和服务端公司 Agent，但 MVP 不把它们作为主路径。
+- **协作是第一性原理**：所有功能都服务于 Human ↔ Human、Human ↔ Agent、Agent ↔ Agent 三种协作关系。
+- **Workspace 是协作场**：Workspace 对应一个本地目录映射，但产品意义上是团队和 Agent 共同工作的空间。
+- **Context 是核心资产**：文件、会话、任务、文档、决策、Agent 输出和操作历史共同形成 Workspace Context。
+- **Task 是协作闭环**：Task 不是传统待办，而是人把具体目标交给 Agent Runtime 执行、审核并回写 Context 的最小单元。
+- **本地 Runtime + 团队共享 Context**：第一期先接入本地 Agent Runtime，但必须具备团队共享 Context 能力，这是 Splitspace 与 ccgui 的关键差异。
+- **Inbox 是团队 Agent 的分发入口**：服务端 Pi Agent 以 Workspace Agent 的产品角色生成摘要、风险和待决事项，并进入成员 Inbox，而不是停留在被动查看的 Summary 页面。
+
+一句话定位：
+
+> Splitspace 是一个让人类团队和 AI Agent 团队围绕共享 Workspace Context 协同完成任务的 AI-native 协作空间。
 
 ## 2. 架构原则
 
-1. **Electron 主进程承载本地能力**：文件系统、子进程、AI CLI runtime、workspace index、session store 统一由 main process 管理。
-2. **Renderer 只做产品体验与状态投影**：React UI 通过 typed IPC 与 main process 交互，不直接访问 Node API。
-3. **Workspace 是一等实体**：AI 会话、文件树、上下文包、会话归档都挂靠 workspace。
-4. **Session 是核心数据模型**：所有 AI 对话、消息、附件、上下文引用、运行状态都进入统一 session catalog。
-5. **本地事实源清晰**：配置、workspace、session、message、file index 先落本地 SQLite/JSON；后续同步层只做增量复制与冲突处理。
-6. **先可用，后协作**：MVP 优先实现单机可用闭环，团队协作、权限、云同步作为第二阶段扩展。
+1. **Context 优先于聊天**：会话、消息和输出都只是 Context Item 的来源，产品主线不是 Chat，而是 Workspace Context 的沉淀与复用。
+2. **Workspace 是一等实体**：文件树、Task、Agent Run、Context Item、同步状态和成员都挂靠 Workspace。
+3. **Task 驱动 Agent 工作**：Agent Runtime 不直接漂浮在聊天框里，而是通过 Task 获取目标、输入 Context 和输出归档位置。
+4. **Renderer 只做状态投影**：React UI 通过 typed IPC 与 main process 交互，不直接访问 Node API 或本地文件系统。
+5. **Main process 承载本地能力**：文件系统、子进程、Runtime Adapter、workspace index、本地 store 和 outbox 统一由 main process 管理。
+6. **服务端负责团队级 Context 消化**：MVP 不做完整 SaaS 后台，但服务端必须承担身份、Workspace 成员、Context Item 存储、增量同步、Pi Agent 摘要和 Inbox 分发。
+7. **先 append-only，后复杂协同**：第一期尽量把 Task、Agent Output、Decision、Summary 设计为可追加 Context Item，避免实时编辑冲突。
+8. **AI 驱动信息流，人做裁判**：Agent 负责整理、生成、总结、建议；人负责确认、决策、接受或驳回。
 
 ## 3. 推荐技术栈
 
 | 层级 | 推荐技术 | 职责 |
 |---|---|---|
 | Desktop shell | Electron + TypeScript | 多窗口、菜单、文件拖拽、系统权限、自动更新、IPC |
-| Main process | Node.js、child_process、fs、chokidar、better-sqlite3/SQLite | AI CLI runtime、文件系统、workspace watcher、session store、配置持久化 |
+| Main process | Node.js、child_process、fs、chokidar、SQLite | Agent Runtime、文件系统、workspace watcher、task run、context store、sync outbox |
 | Preload | Electron contextBridge、typed IPC client | 暴露安全 API，隔离 Renderer 与 Node 能力 |
-| Renderer | React + TypeScript + Vite | AppShell、工作区、Composer、消息流、文件树、会话中心 |
-| State | Zustand / Jotai / Redux Toolkit（二选一）+ TanStack Query | UI 状态、server/main-process 状态缓存、乐观更新 |
-| Editor/View | CodeMirror、xterm.js、react-virtual | 文本预览、消息长列表、终端后续扩展 |
-| Storage | SQLite + JSON config + workspace sidecar metadata | session、message、workspace、engine profile、file index |
+| Renderer | React + TypeScript + Vite | Workspace、Task、Context Feed、Inbox、Runtime 设置、Summary / QA |
+| State | Zustand / Jotai / Redux Toolkit（二选一）+ TanStack Query | UI 状态、本地/远端状态缓存、乐观更新 |
+| Editor/View | CodeMirror、react-virtual | Markdown 预览、Context Feed 长列表、后续终端扩展 |
+| Local storage | SQLite + JSON config + workspace sidecar metadata | workspace、task、message、context item、runtime profile、sync outbox |
+| Server sync & Pi Agent | Cloudflare Workers / Node API + Postgres/D1（二选一） | 账号、workspace member、context item、增量同步、Pi Agent、Inbox API |
 | Test/Quality | Vitest、Playwright Electron、ESLint、TypeScript strict | 单测、IPC contract、关键 UI flow、类型与 lint 门禁 |
 
 ## 4. 总体架构
 
 ```mermaid
 flowchart TB
-  User["用户"] --> Renderer["Renderer: React AppShell"]
-  Renderer --> Features["Feature slices: Workspace / Composer / Messages / Files / Sessions"]
+  HumanTeam["Human Team"] --> Renderer["Renderer: React Workspace UI"]
+  Renderer --> Features["Feature slices: Workspace / Task / Context Feed / Inbox / Runtime / Summary"]
   Features --> Preload["Preload: typed bridge"]
   Preload --> IPC["Electron IPC"]
-  IPC --> Main["Main Process: application service layer"]
-  Main --> Engine["AI Engine Runtime Service"]
-  Main --> Workspace["Workspace Service"]
-  Main --> FileSystem["File System Service"]
-  Main --> SessionStore["Session Management Service"]
-  Main --> Config["Settings / Engine Profiles"]
-  Engine --> CLI["Local AI CLI / Model SDK"]
-  Workspace --> LocalRepo["Local project folders"]
-  FileSystem --> LocalRepo
-  SessionStore --> DB["SQLite / local app data"]
-  Config --> DB
+  IPC --> Main["Main Process: local application services"]
+
+  Main --> WorkspaceSvc["Workspace Service"]
+  Main --> FileSvc["File System Service"]
+  Main --> TaskSvc["Task Service"]
+  Main --> RuntimeSvc["Agent Runtime Service"]
+  Main --> ContextSvc["Context Service"]
+  Main --> SyncSvc["Context Sync Service"]
+
+  WorkspaceSvc --> LocalRepo["Local workspace folder"]
+  FileSvc --> LocalRepo
+  RuntimeSvc --> LocalAgent["Local Agent Runtime CLI"]
+  TaskSvc --> LocalDB["SQLite local store"]
+  ContextSvc --> LocalDB
+  SyncSvc --> LocalDB
+  SyncSvc --> Server["Server Context API"]
+  Server --> RemoteContext["Shared Workspace Context Store"]
+  RemoteContext --> PiAgent["Pi Agent as Workspace Agent"]
+  PiAgent --> Inbox["Inbox / Notification"]
+  Inbox --> Renderer
 ```
 
 ## 5. 进程与模块设计
@@ -67,175 +85,337 @@ flowchart TB
 src/renderer/
 ├── app/                     # AppShell、layout、global providers
 ├── features/
-│   ├── engines/             # AI 引擎配置、状态、切换
-│   ├── workspaces/          # 工作区列表、添加、切换、设置
-│   ├── composer/            # 输入框、附件、上下文选择、发送动作
-│   ├── messages/            # 消息流、工具调用块、流式状态
-│   ├── files/               # 文件树、文件预览、上下文引用
-│   └── sessions/            # 会话管理中心、归档、搜索、恢复
-├── services/ipc/            # typed IPC client，不放业务 UI
-├── stores/                  # UI store 与缓存层
-├── components/              # 跨 feature 通用组件
-└── styles/
+│   ├── workspaces/          # Workspace 列表、添加、切换、成员、同步状态
+│   ├── tasks/               # Task 创建、详情、执行状态、输出审核
+│   ├── context/             # Context Feed、Context Item、Summary / QA
+│   ├── inbox/               # Pi Agent 推送、待处理事项、通知状态
+│   ├── runtimes/            # Agent Runtime 配置、检测、选择
+│   ├── files/               # 文件树、搜索、预览、加入 Context
+│   ├── composer/            # Task 指令输入、Context chips、发送动作
+│   └── settings/            # 本地设置、账号、同步配置
+├── shared/                  # UI types、view models、helpers
+└── main.tsx
 ```
 
-Renderer 职责：
+Renderer 约束：
 
-- 组织产品交互：工作区选择、Composer、消息流、文件上下文、会话中心。
-- 消费 main process 的 normalized view model。
-- 对长消息流、文件树、会话列表使用 virtualization。
-- 不直接读取磁盘、不直接启动 CLI、不暴露 Node API。
+- 不直接调用 `fs`、`child_process`、`process.env`。
+- 不直接拼接本地路径执行读写，所有路径交给 main process canonicalize。
+- 只展示 Workspace、Task、Context 和 Runtime 状态投影。
+- 对 Context Item 的接受、驳回、标记决策等操作通过 typed IPC 写入本地 store 和 outbox。
 
-### 5.2 Preload 层
+### 5.2 Preload bridge
 
-建议只暴露稳定的 `window.splitspace` API：
+`window.splitspace` 只暴露白名单 API：
 
 ```ts
 window.splitspace = {
-  engines: { list, getStatus, updateProfile, startSession, sendMessage, stopSession },
-  workspaces: { list, add, remove, setActive, getSnapshot },
-  files: { listTree, readFile, search, watch, getContextPack },
-  sessions: { list, get, archive, delete, rename, attachWorkspace },
-  events: { onEngineEvent, onWorkspaceEvent, onSessionEvent },
+  workspaces: {
+    list,
+    add,
+    update,
+    remove,
+    switch,
+    listMembers,
+    inviteMember
+  },
+  files: {
+    listTree,
+    readFile,
+    search,
+    watch,
+    createContextRef
+  },
+  runtimes: {
+    listProfiles,
+    saveProfile,
+    checkProfile,
+    deleteProfile
+  },
+  tasks: {
+    create,
+    list,
+    get,
+    run,
+    cancelRun,
+    updateReviewState
+  },
+  context: {
+    listItems,
+    getItem,
+    createItem,
+    summarize,
+    ask
+  },
+  sync: {
+    getStatus,
+    pushPending,
+    pullUpdates,
+    onSyncEvent
+  },
+  events: {
+    onRuntimeEvent,
+    onWorkspaceEvent,
+    onTaskEvent,
+    onContextEvent
+  }
 };
 ```
 
-设计要求：
+所有 API payload 必须使用共享类型和 runtime validation。
 
-- 所有 IPC payload 都有 TypeScript 类型与 runtime validation。
-- Renderer 订阅事件时必须返回 unsubscribe。
-- 高风险操作如删除 workspace、删除 session、写文件应经过明确确认和 main process 二次校验。
+### 5.3 Main process services
 
-### 5.3 Main Process 层
+| Service | 职责 |
+|---|---|
+| `WorkspaceService` | 管理 Workspace、rootPath 校验、成员投影、active workspace |
+| `FileSystemService` | workspace-scoped 文件树、文件读取、搜索、watcher、忽略规则 |
+| `RuntimeProfileService` | 管理本地 Agent Runtime 配置和可用性检测 |
+| `AgentRuntimeService` | 启动/取消 Runtime、解析 stream event、归一化 stdout/stderr |
+| `TaskService` | 创建 Task、执行 Task Run、持久化状态、关联 Runtime 与 Context 输入 |
+| `ContextService` | 写入和读取 Context Item，维护 Context Feed 和 Summary 输入 |
+| `SyncService` | 管理 outbox、pull/push 增量、同步状态、失败重试 |
+| `SummaryService` | 处理本地 QA 或服务端 Summary 结果的本地投影，不承担团队级定时总结主职责 |
+| `InboxService` | 拉取、展示和更新 Inbox Item 状态，维护来源 Context 跳转 |
+| `SettingsService` | 本地配置、密钥引用、主题、语言等 |
 
-建议目录：
+### 5.4 Server sync and Pi Agent layer
+
+MVP 服务端不承担完整企业协作系统，但必须提供团队共享 Context 的最小闭环，并采用 Pi Agent 作为服务端 Workspace Agent 的实现，持续消化共享 Context。
+
+| 模块 | MVP 职责 |
+|---|---|
+| Identity | 用户登录、当前用户、基础 token |
+| Workspace membership | Workspace 成员、owner/member 角色、邀请/加入状态 |
+| Context API | 保存、读取、分页拉取 `context_items` |
+| Sync API | 按 `workspaceId`、`version`、`updatedAt` 增量同步 |
+| Pi Agent | 作为服务端 Workspace Agent，基于共享 Context 生成 Summary、Today Focus、Pending Decisions、风险提醒和团队级 QA |
+| Inbox API | 保存、分页拉取、标记已读/处理 Inbox Item，并维护来源 Context 跳转 |
+| Notification Dispatcher | 将 Pi Agent 输出按成员责任、参与 Task、风险归属分发到成员 Inbox |
+
+暂不实现复杂企业组织、部门、审批、审计、实时协同编辑。
+
+### 5.5 Server directory layout
+
+服务端先作为仓库顶层 `server/` 目录存在，不在第一期拆成独立仓库。第一版目录结构按“共享 Context → Pi Agent → Inbox”闭环组织：
 
 ```text
-src/main/
-├── ipc/                     # IPC handlers registry
-├── services/
-│   ├── engine-runtime/      # AI CLI 适配、进程生命周期、流式事件解析
-│   ├── workspace/           # workspace CRUD、路径校验、watcher
-│   ├── filesystem/          # 文件树、读取、搜索、上下文包
-│   ├── sessions/            # session catalog、message store、归档/恢复
-│   └── settings/            # app settings、engine profiles
-├── storage/                 # SQLite schema、migration、repository
-├── domain/                  # 领域类型与纯函数
-└── platform/                # OS 差异、权限、shell、path helpers
+server/
+├── src/
+│   ├── app.ts                      # Server app 入口，组装路由/中间件
+│   ├── index.ts                    # 本地 dev / deploy 入口
+│   │
+│   ├── routes/                     # HTTP API 路由层
+│   │   ├── auth.routes.ts
+│   │   ├── workspaces.routes.ts
+│   │   ├── context.routes.ts
+│   │   ├── sync.routes.ts
+│   │   ├── inbox.routes.ts
+│   │   └── pi-agent.routes.ts
+│   │
+│   ├── modules/                    # 业务模块
+│   │   ├── auth/
+│   │   ├── workspaces/
+│   │   ├── members/
+│   │   ├── context/
+│   │   ├── sync/
+│   │   ├── inbox/
+│   │   └── pi-agent/
+│   │
+│   ├── modules/pi-agent/
+│   │   ├── pi-agent.service.ts     # 调用 Pi Agent 的核心服务
+│   │   ├── summary.service.ts      # Workspace Summary / Today Focus
+│   │   ├── qa.service.ts           # 团队级 Context QA
+│   │   ├── decisions.service.ts    # Pending Decisions / 风险识别
+│   │   └── prompts.ts              # Pi Agent prompt 模板
+│   │
+│   ├── modules/inbox/
+│   │   ├── inbox.service.ts        # 创建/查询/处理 Inbox Item
+│   │   ├── dispatcher.service.ts   # 根据责任人/参与者分发通知
+│   │   └── inbox.types.ts
+│   │
+│   ├── db/
+│   │   ├── schema.ts               # 数据表定义
+│   │   ├── migrations/
+│   │   └── client.ts
+│   │
+│   ├── jobs/                       # 定时/事件触发任务
+│   │   ├── workspace-summary.job.ts
+│   │   ├── pending-decisions.job.ts
+│   │   └── context-updated.job.ts
+│   │
+│   ├── shared/
+│   │   ├── types.ts
+│   │   ├── errors.ts
+│   │   └── validation.ts
+│   │
+│   └── config/
+│       └── env.ts
+│
+├── tests/
+├── package.json
+├── tsconfig.json
+└── README.md
 ```
 
-Main process 职责：
+目录边界：
 
-- 管理窗口、菜单、应用生命周期与安全策略。
-- 作为本地 API server：接收 typed IPC，调用 domain services。
-- 维护 AI CLI 子进程生命周期：start、stdin write、stdout parse、cancel、cleanup。
-- 管理本地存储：SQLite migration、事务、索引、归档。
-- 管理文件系统权限边界：只允许访问已登记 workspace 和用户明确选择的文件。
+- `modules/context/` 只负责共享 Workspace Context 的存储、查询、版本和来源。
+- `modules/sync/` 只负责 Client 与 Server 的增量同步协议。
+- `modules/pi-agent/` 只负责团队级智能总结、QA、风险和待决事项。
+- `modules/inbox/` 只负责把 Pi Agent 的输出变成成员可处理的协作入口。
+- `jobs/` 只负责定时触发或 Context 更新触发，不直接承载业务逻辑。
 
 ## 6. 核心领域模型
 
 | 实体 | 关键字段 | 说明 |
 |---|---|---|
-| `Workspace` | `id`、`name`、`rootPath`、`kind`、`createdAt`、`lastOpenedAt`、`settings` | 项目空间，是文件、session、上下文的主容器 |
-| `EngineProfile` | `id`、`provider`、`displayName`、`command`、`args`、`envRef`、`status` | 本地 AI CLI 或模型运行时配置 |
-| `Session` | `id`、`workspaceId`、`engineProfileId`、`title`、`status`、`mode`、`createdAt`、`updatedAt` | AI 会话主体，可归档、恢复、搜索 |
-| `Message` | `id`、`sessionId`、`role`、`content`、`parts`、`status`、`tokenUsage`、`createdAt` | 用户、AI、工具、系统事件统一消息模型 |
-| `ContextRef` | `id`、`workspaceId`、`type`、`path`、`range`、`snapshotHash` | Composer 发送时引用的文件/目录/选区/历史片段 |
-| `FileNode` | `workspaceId`、`path`、`type`、`size`、`mtime`、`ignored` | 文件树与搜索索引投影 |
-| `SessionEvent` | `id`、`sessionId`、`type`、`payload`、`createdAt` | 流式事件、错误、状态变化、工具调用记录 |
+| `Workspace` | `id`、`name`、`rootPath`、`ownerId`、`syncState`、`settings`、`createdAt`、`lastOpenedAt` | 团队与 Agent 共同工作的空间，本地目录是物理映射 |
+| `WorkspaceMember` | `workspaceId`、`userId`、`role`、`status`、`joinedAt` | Workspace 共享 Context 的成员边界 |
+| `RuntimeProfile` | `id`、`provider`、`command`、`args`、`envRef`、`status` | 本地 Agent Runtime 配置 |
+| `Task` | `id`、`workspaceId`、`title`、`goal`、`status`、`runtimeProfileId`、`createdBy`、`createdAt` | 人与 Agent 协作的最小工作单元 |
+| `TaskRun` | `id`、`taskId`、`runtimeProfileId`、`status`、`startedAt`、`endedAt`、`exitCode` | 单次 Runtime 执行记录 |
+| `Message` | `id`、`workspaceId`、`taskId`、`role`、`content`、`parts`、`status`、`createdAt` | 用户、AI、工具和系统事件的消息投影 |
+| `ContextItem` | `id`、`workspaceId`、`type`、`sourceId`、`summary`、`payload`、`version`、`syncState`、`createdAt` | Workspace Context 的统一载体 |
+| `ContextRef` | `id`、`workspaceId`、`taskId`、`messageId`、`type`、`path`、`range`、`snapshotHash` | Task 或消息发送时引用的文件、目录、片段、历史 Context |
+| `FileNode` | `workspaceId`、`path`、`type`、`size`、`mtime`、`ignored`、`hash` | 文件树与搜索索引投影 |
+| `SyncOutboxItem` | `id`、`workspaceId`、`entityType`、`entityId`、`operation`、`payload`、`status` | 本地到服务端的增量同步队列 |
+| `InboxItem` | `id`、`workspaceId`、`recipientUserId`、`sourceContextItemId`、`type`、`title`、`status`、`priority`、`createdAt` | Pi Agent 分发给成员的协作入口 |
+
+Context Item 类型建议：
+
+| 类型 | 来源 | 用途 |
+|---|---|---|
+| `task` | Task 创建或状态变化 | 记录团队要完成什么 |
+| `message` | 用户/Agent 消息 | 记录协作过程 |
+| `agent_output` | Task Run 输出 | 记录 Agent 的工作结果、风险、建议 |
+| `document` | Markdown 或生成文档 | 记录成果物 |
+| `decision` | 人工确认或总结 | 记录为什么这样做 |
+| `file_ref` | 文件引用或快照 | 记录 Agent 使用过的资料 |
+| `summary` | Summary / QA 结果 | 记录项目状态和待办重点 |
+| `notification` | Pi Agent 分发动作 | 记录 Inbox 推送和成员处理状态 |
 
 ## 7. 核心数据流
 
-### 7.1 AI 会话数据流
+### 7.1 Task 执行与 Context 回写
 
 ```mermaid
 sequenceDiagram
-  participant U as 用户
-  participant UI as Composer / Messages
-  participant API as window.splitspace
-  participant Main as Main IPC Handler
-  participant Runtime as Engine Runtime Service
-  participant CLI as Local AI CLI
-  participant Store as Session Store
+  participant U as Human
+  participant UI as Task UI / Composer
+  participant Main as Main Process
+  participant Store as Local Store
+  participant Runtime as Agent Runtime
+  participant Context as Context Service
+  participant Sync as Sync Service
 
-  U->>UI: 输入任务并选择上下文
-  UI->>API: startSession / sendMessage
-  API->>Main: ipc.invoke typed payload
-  Main->>Store: 创建 Session / Message / ContextRef
-  Main->>Runtime: 启动或复用 runtime
-  Runtime->>CLI: spawn + stdin
-  CLI-->>Runtime: stdout/stderr event stream
-  Runtime-->>Main: normalized SessionEvent
-  Main->>Store: 写入 Message/Event 增量
-  Main-->>UI: ipc event 推送流式更新
-  UI-->>U: 渲染消息流和状态
+  U->>UI: 创建 Task 并选择 Context 输入
+  UI->>Main: tasks.create / tasks.run
+  Main->>Store: 写入 Task / ContextRef / TaskRun
+  Main->>Runtime: 启动本地 Agent Runtime
+  Runtime-->>Main: stream events / output / errors
+  Main->>Store: 增量写入 Message / TaskRun event
+  Main->>Context: 生成 agent_output ContextItem
+  Context->>Store: 写入 Context Feed
+  Store->>Sync: 写入 sync outbox
+  UI-->>U: 展示执行过程和输出
 ```
 
-### 7.2 工作区与文件上下文数据流
+### 7.2 Workspace Context 同步
 
 ```mermaid
 flowchart LR
-  Select["用户选择/添加工作区"] --> Validate["路径校验与权限确认"]
-  Validate --> WorkspaceStore["写入 Workspace"]
-  WorkspaceStore --> Watcher["启动文件 watcher"]
-  Watcher --> FileIndex["更新 File Index"]
-  FileIndex --> FileTree["Renderer 文件树"]
-  FileTree --> ContextPack["选择文件/目录/片段作为上下文"]
-  ContextPack --> Composer["Composer 引用上下文"]
-  Composer --> Session["写入 Session ContextRef"]
+  LocalChange["Local Context Item"] --> Outbox["Sync Outbox"]
+  Outbox --> Push["Push to Server Context API"]
+  Push --> Remote["Shared Workspace Context Store"]
+  Remote --> Pull["Other member pulls updates"]
+  Pull --> LocalStore["Local Context Store"]
+  LocalStore --> Feed["Context Feed / Summary / QA"]
 ```
 
-### 7.3 会话管理中心数据流
+### 7.3 Pi Agent Summary / Inbox 数据流
 
-1. Session Store 以 workspace 为维度查询会话列表。
-2. Renderer 会话中心按状态、引擎、更新时间、归档状态筛选。
-3. 用户可 rename、archive、delete、restore、继续会话。
-4. 继续会话时，Main process 读取 session metadata、message history 与 workspace context，交给 runtime service 恢复上下文。
+```mermaid
+sequenceDiagram
+  participant Context as Shared Workspace Context Store
+  participant Agent as Pi Agent
+  participant Inbox as Inbox / Notification Service
+  participant Client as Member Client
+  participant Human as Human Member
+
+  Context->>Agent: 定时触发或 Context 更新触发
+  Agent->>Context: 读取共享 Context Items / Tasks / Decisions
+  Agent->>Context: 写入 summary / pending_decision ContextItem
+  Agent->>Inbox: 为相关成员创建 InboxItem
+  Inbox-->>Client: 同步或推送 Inbox 更新
+  Human->>Client: 打开 Inbox 并点击通知
+  Client-->>Human: 跳转 Workspace / Task / Context Item
+```
+
+Pi Agent 的输出必须同时满足两点：
+
+1. 作为 `summary`、`decision` 或 `notification` 类型 Context Item 写回共享 Workspace Context。
+2. 作为 Inbox Item 分发给相关成员，支持 unread / read / resolved / dismissed 状态。
+
+### 7.4 QA 双模式数据流
+
+- **团队级 QA**：Pi Agent 基于已同步的共享 Context 回答项目进展、风险、阻塞、负责人、关键决策等问题，并可把结果写回 Context 和 Inbox。
+- **本地即时 QA**：Client 通过本地 Runtime 基于本机文件、未同步变更和当前 Task Context 回答细粒度问题；结果只有在用户确认后才回写共享 Context。
 
 ## 8. MVP 边界
 
 ### 8.1 第一阶段必须做
 
-- 本地 Electron app 可启动、可添加 workspace、可配置至少 1 个 AI engine profile。
-- 可在 workspace 内新建 AI session，发送消息并接收流式输出。
-- Composer 支持附加文件/目录上下文，消息流能展示 user/assistant/system/error 状态。
-- 文件系统支持 workspace-scoped 文件树、文件预览、搜索、上下文引用。
-- 会话管理中心支持列表、详情、继续、重命名、归档、删除。
-- 本地存储具备 migration、事务与基本备份/恢复策略。
+- Electron app 可启动、可添加 Workspace、可配置至少一个 Agent Runtime Profile。
+- Workspace 对应本地目录，文件访问必须 workspace-scoped。
+- 可创建 Task，选择 Runtime，选择 Context 输入，并执行本地 Agent。
+- Agent 执行过程可流式展示，输出可保存为 Task Output 和 Context Item。
+- Context Feed 可展示 Task、消息、Agent 输出、文档、决策、摘要等核心信息。
+- 最小 Context Sync 可把 append-only Context Item 同步给其他成员。
+- Pi Agent 能基于共享 Context 生成 Summary、风险、待决事项和团队级 QA。
+- Inbox 能把 Pi Agent 的关键输出分发给相关成员，并支持来源跳转与处理状态。
 
 ### 8.2 第一阶段暂不做
 
-- 团队账户、云同步、多人实时协作。
-- 完整 Git 面板、终端、项目知识地图、项目记忆、Browser Agent、Computer Use。
-- 企业权限、审计、组织级 agent marketplace。
-- 复杂插件市场与 MCP 管理 UI。
-- 服务端公司 Agent 自动执行闭环。
+- 复杂企业组织、部门、审批流、管理后台。
+- 多人实时文档编辑、实时光标、复杂 CRDT。
+- 完整 Agent ↔ Agent 自动编排和服务端长任务调度。
+- 邮件、短信、企业 IM 等外部通知渠道；第一期只要求应用内 Inbox。
+- 完整 Git 面板、终端、diff viewer、worktree 管理。
+- Browser Agent、Computer Use、插件市场、MCP 市场、Skills 市场。
+- 移动端和完整 Web SaaS 版。
 
 ### 8.3 预留但不实现完整闭环
 
-- `workspaceId`、`sessionId`、`engineProfileId` 全部使用稳定 ID，方便未来同步。
-- Storage schema 预留 `syncState`、`remoteId`、`deletedAt` 字段。
-- Engine runtime service 抽象 provider adapter，避免第一期写死单一 CLI。
-- ContextRef 使用 snapshot hash，方便未来做可复现上下文与知识地图。
+- `workspaceId`、`taskId`、`runtimeProfileId`、`contextItemId` 全部使用稳定 ID，方便未来同步和审计。
+- Storage schema 预留 `syncState`、`remoteId`、`deletedAt`、`version` 字段。
+- Runtime service 抽象 provider adapter，避免第一期写死单一 CLI。
+- ContextRef 使用 snapshot hash，方便未来做可复现上下文、知识地图和 Agent Team 交接。
+- Context Item 使用 append-only event 风格，方便后续补充权限、审计和冲突处理。
 
 ## 9. 安全与权限
 
 - Renderer 禁用 Node integration，只通过 preload 暴露白名单 API。
 - Main process 对所有 workspace path 做 canonicalize，禁止越权访问未登记目录。
 - 文件读取默认只读；写文件能力进入后续阶段或隐藏在实验开关后。
-- AI CLI env 使用 profile 引用，不把密钥明文写入 session message。
-- 删除 session/workspace 走软删除或归档，MVP 不做不可恢复硬删除作为默认行为。
+- Agent Runtime env 使用 profile 引用，不把密钥明文写入 message、task output 或 context item。
+- Context Sync 不同步 secrets、token、完整 env、私有本地路径之外的敏感配置。
+- 删除 Task、Context Item、Workspace 默认走软删除或归档，MVP 不做不可恢复硬删除作为默认行为。
 - 事件日志中避免记录完整 secret、env、token。
 
 ## 10. 与 ccgui 的取舍关系
 
 | ccgui 能力 | Splitspace MVP 取舍 |
 |---|---|
-| 多 AI 引擎与本地 CLI runtime | 保留，但第一期只要求打通 1-2 个 engine adapter |
+| 多 AI 引擎与本地 CLI Runtime | 保留本地 Runtime 接入，但不把“多运行时管理”作为唯一价值 |
 | Workspace / 文件 / Git / 终端一体化 | 保留 Workspace 和文件；Git/终端延后 |
-| Composer 与消息流 | 保留，是第一期核心体验 |
-| Project Map / Project Memory | 延后，但通过 ContextRef、SessionEvent、workspace index 预留数据基础 |
-| 会话管理中心 | 保留，作为 Splitspace 的信息流组织核心 |
+| Composer 与消息流 | 保留，但从“聊天输入”升级为 Task 指令与 Context 输入 |
+| Project Map / Project Memory | 延后，但通过 ContextItem、ContextRef、file index 预留数据基础 |
+| 会话管理中心 | 调整为 Workspace Context Feed 和 Task 执行记录 |
+| 通知/收件箱 | 新增 Inbox，用于接收 Pi Agent 基于共享 Context 生成的摘要、风险和待决事项 |
 | Browser Agent / Computer Use / Skills 市场 | 延后，不进入第一期 MVP |
-| Rust/Tauri backend | 改为 Electron main process + Node services |
+| 本地单人工作台 | Splitspace 第一阶段必须加入 Context Sync，验证团队共享 Context |
 
+Splitspace 与 ccgui 的核心差别不是支持更多 Agent Runtime，而是：
+
+> ccgui 更像个人本地 Agent 工具箱；Splitspace 要成为 AI-native 团队共享 Context 和协作闭环的基础空间。

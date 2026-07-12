@@ -87,6 +87,31 @@ button {
   -webkit-app-region: drag;
 }
 
+.topbar::before,
+.topbar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.topbar::before {
+  left: var(--left-sidebar-width);
+}
+
+.topbar::after {
+  right: var(--right-sidebar-width);
+}
+
+.splitspace-shell.right-collapsed .topbar::after,
+.splitspace-shell.left-collapsed.right-collapsed .topbar::after {
+  display: none;
+}
+
 .splitspace-shell.left-collapsed .topbar {
   grid-template-columns: var(--left-sidebar-width) minmax(0, 1fr) var(--right-sidebar-width);
 }
@@ -218,11 +243,6 @@ button {
   scrollbar-width: none;
 }
 
-.document-open-button {
-  flex: 0 0 auto;
-  color: #0b6bff;
-}
-
 .terminal-tab-strip {
   display: flex;
   align-items: center;
@@ -294,6 +314,13 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tab-provider-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  object-fit: contain;
 }
 
 .conversation-tab.active,
@@ -482,6 +509,25 @@ button {
   padding: 7px 8px;
 }
 
+.nav-action.active {
+  background: #eeeeec;
+  color: var(--text-primary);
+}
+
+.nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #1a1a1a;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 760;
+  line-height: 18px;
+  text-align: center;
+}
+
 .nav-action span,
 .tree-row span,
 .project-toggle span {
@@ -535,12 +581,49 @@ button {
 }
 
 .tree-row.session {
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 4px 8px 6px 30px;
   border-radius: 8px;
   gap: 7px;
   color: #777777;
   font-size: 12px;
   font-weight: 540;
+}
+
+.sidebar-session-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.sidebar-session-row.active .tree-row.session {
+  background: #1a1a1a;
+  color: #ffffff;
+}
+
+.session-delete-button {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.sidebar-session-row:hover .session-delete-button,
+.sidebar-session-row:focus-within .session-delete-button {
+  opacity: 1;
+}
+
+.session-delete-button:hover {
+  background: #ffe8e5;
+  color: #bd2c1f;
 }
 
 .provider-icon {
@@ -1443,6 +1526,51 @@ button {
   white-space: normal;
 }
 
+.markdown-breadcrumb-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  max-width: 100%;
+  color: var(--text-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.markdown-breadcrumb-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.markdown-breadcrumb-segment button,
+.markdown-breadcrumb-segment > span:last-child {
+  max-width: 180px;
+  overflow: hidden;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-breadcrumb-segment button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.markdown-breadcrumb-segment button:hover {
+  color: #0b6bff;
+}
+
+.markdown-breadcrumb-separator {
+  color: #c4c4bd;
+}
+
 .markdown-header-actions {
   position: relative;
   display: inline-flex;
@@ -1481,11 +1609,11 @@ button {
 }
 
 .markdown-open-document-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 29px;
-  padding: 0 10px;
+  display: inline-grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  padding: 0;
   border: 1px solid #dbeafe;
   border-radius: 10px;
   background: #f7fbff;
@@ -1602,6 +1730,326 @@ button {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.project-directory-browser {
+  --file-tree-meta-font-size: 11px;
+  --file-tree-content-font-size: 15px;
+  --file-tree-title-font-size: 14px;
+  --surface-hover: #f1f1f2;
+  --surface-right-panel: var(--surface-primary);
+  --text-emphasis: var(--text-primary);
+  --text-strong: var(--text-primary);
+  --text-muted: var(--text-secondary);
+  --text-faint: var(--text-tertiary);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.file-tree-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 6px 0;
+  position: relative;
+  -webkit-app-region: no-drag;
+}
+
+.file-tree-top-zone {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
+  background: color-mix(in srgb, var(--surface-right-panel, transparent) 84%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.file-tree-root-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
+.file-tree-root-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+  margin-left: -10px;
+}
+
+.file-tree-list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 0;
+  padding-top: 0;
+}
+
+.file-tree-list.has-root-guide::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--border-subtle) 82%, transparent);
+  pointer-events: none;
+}
+
+.file-tree-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.file-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 31px;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-emphasis);
+  cursor: default;
+  font-size: var(--file-tree-content-font-size);
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+.file-tree-row.is-file {
+  padding-left: 26px;
+}
+
+.file-tree-row:hover,
+.file-tree-row-wrap:hover .file-tree-row {
+  border-color: var(--border-subtle);
+  background: var(--surface-hover);
+}
+
+.file-tree-row.is-selected {
+  background: var(--surface-hover);
+}
+
+.file-tree-row.is-root {
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 8px 4px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--file-tree-title-font-size);
+  font-weight: 700;
+  gap: 2px;
+}
+
+.file-tree-row.is-root .file-tree-name {
+  color: var(--text-strong);
+}
+
+.file-tree-icon-root-special {
+  color: var(--text-muted);
+}
+
+.file-tree-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  color: var(--text-faint);
+  transform: rotate(0deg);
+  transition: transform 140ms ease;
+  font-size: 18px;
+  font-family: var(--app-font-family, system-ui, sans-serif);
+}
+
+.file-tree-root-chevron {
+  width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.file-tree-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.file-tree-row.is-folder.is-expanded .file-tree-chevron {
+  opacity: 0;
+}
+
+.file-tree-row-wrap:hover .file-tree-row.is-folder.is-expanded .file-tree-chevron,
+.file-tree-row.is-folder.is-expanded:focus-visible .file-tree-chevron {
+  opacity: 1;
+}
+
+.file-tree-spacer {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+
+.file-tree-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.file-tree-icon svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.8;
+}
+
+.file-tree-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+
+.file-tree-row-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-secondary);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.file-tree-row:hover .file-tree-row-action,
+.file-tree-row.is-selected .file-tree-row-action,
+.file-tree-row:focus-visible .file-tree-row-action {
+  opacity: 1;
+}
+
+.file-tree-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.08em;
+}
+
+.file-tree-file-badge.is-markdown {
+  background: #625f59;
+  color: #ffffff;
+}
+
+.file-tree-file-badge.is-json {
+  color: #d79a14;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.16em;
+}
+
+.file-tree-empty {
+  font-size: var(--file-tree-content-font-size);
+  color: var(--text-faint);
+}
+
+.project-directory-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.project-directory-summary strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 820;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-directory-summary span {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.project-directory-list {
+  display: grid;
+  gap: 4px;
+  overflow: auto;
+  padding: 8px;
+}
+
+.project-directory-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.project-directory-row:hover {
+  background: #f6f7f8;
+  color: var(--text-primary);
+}
+
+.project-directory-row span,
+.project-directory-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-directory-row span {
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.project-directory-row small {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .markdown-window-body.with-outline {

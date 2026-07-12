@@ -20,6 +20,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Inbox as InboxIcon,
   ListChecks,
   ListTree,
   Maximize2,
@@ -45,7 +46,7 @@ import {
   Loader2,
   AlertTriangle
 } from 'lucide-react';
-import type { ClaudeChatMessage, PersistedSessionState, Session, SplitspaceSnapshot, Workspace } from '../../shared/domain';
+import type { ClaudeChatMessage, EngineProfile, FileNode, InboxItem, PersistedSessionState, Session, SplitspaceSnapshot, Workspace } from '../../shared/domain';
 
 const fallbackSnapshot: SplitspaceSnapshot = {
   activeWorkspaceId: 'workspace-splitspace',
@@ -72,6 +73,8 @@ type UiMessage = {
 type UiSession = {
   id: string;
   projectLabel?: string;
+  kind?: 'task' | 'inbox';
+  engineProfileId?: string;
   title: string;
   updatedAt: string;
   status: 'idle' | 'running' | 'error' | 'archived';
@@ -102,6 +105,10 @@ type PreviewTab = {
   badge: string;
   description: string;
   markdown: string;
+  kind?: 'directory' | 'markdown';
+  directoryPath?: string;
+  selectedPath?: string;
+  selectedType?: 'file' | 'directory';
   isEmpty?: boolean;
 };
 
@@ -127,6 +134,18 @@ type SessionPersistenceState = Omit<PersistedSessionState, 'sessions'> & {
   sessions: UiSession[];
   activeSessionId: string;
   openSessionTabIds: string[];
+};
+
+type PreviewPersistenceState = {
+  version: 1;
+  projectDirectoryPath: string;
+  openDocuments: Array<{ id: string; path: string; title: string }>;
+  openPreviewTabIds: string[];
+  activePreviewTabId: string;
+  rightPanelMode: RightPanelMode;
+  isRightSidebarCollapsed: boolean;
+  isRightSidebarMaximized: boolean;
+  rightSidebarWidth: number;
 };
 
 type XtermModules = {
@@ -162,15 +181,28 @@ const rightSidebarAutoCollapseWidth = 1180;
 
 const sessionPersistenceKey = 'splitspace.sessions.v1';
 
-const emptyMarkdownTab: PreviewTab = {
-  id: 'empty-markdown',
-  title: '未打开文档',
-  path: '请选择 Markdown 文档',
-  badge: 'Markdown',
-  description: '空白 Markdown 编辑器',
-  markdown: '',
-  isEmpty: true
-};
+const previewPersistenceKey = 'splitspace.preview.v1';
+
+const projectFilesTabId = 'project-files';
+
+const inboxSessionId = 'session-inbox-pi-agent';
+
+function createProjectFilesTab(workspace?: Workspace, fileNodes: FileNode[] = fallbackSnapshot.fileNodes, directoryPath = ''): PreviewTab {
+  const selectedNode = resolveProjectFileNode(fileNodes, directoryPath);
+  const fallbackPath = directoryPath || workspace?.rootPath || '当前项目';
+  return {
+    id: projectFilesTabId,
+    title: selectedNode?.name ?? workspace?.name ?? '项目文件',
+    path: selectedNode?.path ?? fallbackPath,
+    badge: 'Files',
+    description: '当前项目文件目录',
+    markdown: '',
+    kind: 'directory',
+    directoryPath,
+    selectedPath: directoryPath,
+    selectedType: selectedNode?.type
+  };
+}
 
 const slashItems: SlashItem[] = [
   {
@@ -309,8 +341,9 @@ export function App() {
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [openSessionTabIds, setOpenSessionTabIds] = useState<string[]>([]);
   const [openedMarkdownTabs, setOpenedMarkdownTabs] = useState<PreviewTab[]>([]);
-  const [openPreviewTabIds, setOpenPreviewTabIds] = useState<string[]>([emptyMarkdownTab.id]);
-  const [activePreviewTabId, setActivePreviewTabId] = useState(emptyMarkdownTab.id);
+  const [projectDirectoryPath, setProjectDirectoryPath] = useState('');
+  const [openPreviewTabIds, setOpenPreviewTabIds] = useState<string[]>([projectFilesTabId]);
+  const [activePreviewTabId, setActivePreviewTabId] = useState(projectFilesTabId);
   const [previewAnnotations, setPreviewAnnotations] = useState<PreviewAnnotation[]>([]);
   const [previewAnnotationDraft, setPreviewAnnotationDraft] = useState<PreviewAnnotationDraft>(null);
   const [isLeftSidebarCollapsed, setIsLeftSidebarCollapsed] = useState(false);
@@ -319,10 +352,12 @@ export function App() {
   const [rightPanelMode, setRightPanelMode] = useState<RightPanelMode>('preview');
   const [rightSidebarWidth, setRightSidebarWidth] = useState(520);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [activeRunIds, setActiveRunIds] = useState<Record<string, string>>({});
   const [sessionsHydrated, setSessionsHydrated] = useState(false);
+  const [previewHydrated, setPreviewHydrated] = useState(false);
 
   const getRightSidebarMaxWidth = (leftCollapsed = isLeftSidebarCollapsed) => {
     const ratio = leftCollapsed ? sidebarResizeLimits.rightMaxRatioWhenLeftCollapsed : sidebarResizeLimits.rightMaxRatio;
@@ -363,12 +398,42 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const loadPreviewState = async () => {
+      const persisted = readPersistedPreviewState();
+      if (!persisted) {
+        setPreviewHydrated(true);
+        return;
+      }
+
+      const restoredDocuments = await restorePreviewDocuments(persisted.openDocuments);
+      const availableTabs = new Set([projectFilesTabId, ...restoredDocuments.map((tab) => tab.id)]);
+      const nextOpenPreviewTabIds = normalizeOpenPreviewTabs(persisted.openPreviewTabIds, availableTabs, persisted.activePreviewTabId);
+      const nextActivePreviewTabId = availableTabs.has(persisted.activePreviewTabId)
+        ? persisted.activePreviewTabId
+        : nextOpenPreviewTabIds[0] ?? projectFilesTabId;
+
+      setOpenedMarkdownTabs(restoredDocuments);
+      setProjectDirectoryPath(persisted.projectDirectoryPath);
+      setOpenPreviewTabIds(nextOpenPreviewTabIds);
+      setActivePreviewTabId(nextActivePreviewTabId);
+      setRightPanelMode(persisted.rightPanelMode);
+      setIsRightSidebarCollapsed(window.innerWidth < rightSidebarAutoCollapseWidth ? true : persisted.isRightSidebarCollapsed);
+      setIsRightSidebarMaximized(window.innerWidth < rightSidebarAutoCollapseWidth ? false : persisted.isRightSidebarMaximized);
+      setRightSidebarWidth(Math.min(getRightSidebarMaxWidth(), Math.max(sidebarResizeLimits.rightMin, persisted.rightSidebarWidth)));
+      setPreviewHydrated(true);
+    };
+
+    void loadPreviewState();
+  }, []);
+
+  useEffect(() => {
     const load = async () => {
       if (!window.splitspace) {
         return;
       }
       const nextSnapshot = await window.splitspace.getSnapshot();
       setSnapshot(nextSnapshot);
+      setInboxItems(nextSnapshot.inboxItems ?? []);
       const mappedSessions = mapSessions(nextSnapshot.sessions);
       const persisted = await readPersistedSessions();
       const nextSessions = mergePersistedSessions(mappedSessions, persisted?.sessions ?? []);
@@ -389,13 +454,32 @@ export function App() {
     if (!sessionsHydrated) {
       return;
     }
+    const persistedSessions = sessions.filter((session) => session.kind !== 'inbox');
+    const activePersistedSession = persistedSessions.find((session) => session.id === activeSessionId);
     void writePersistedSessions({
       version: 1,
-      sessions,
-      activeSessionId,
-      openSessionTabIds
+      sessions: persistedSessions,
+      activeSessionId: activePersistedSession?.id ?? persistedSessions[0]?.id ?? '',
+      openSessionTabIds: openSessionTabIds.filter((id) => id !== inboxSessionId)
     });
   }, [activeSessionId, openSessionTabIds, sessions, sessionsHydrated]);
+
+  useEffect(() => {
+    if (!previewHydrated) {
+      return;
+    }
+    writePersistedPreviewState({
+      version: 1,
+      projectDirectoryPath,
+      openDocuments: openedMarkdownTabs.map((tab) => ({ id: tab.id, path: tab.path, title: tab.title })),
+      openPreviewTabIds,
+      activePreviewTabId,
+      rightPanelMode,
+      isRightSidebarCollapsed,
+      isRightSidebarMaximized,
+      rightSidebarWidth
+    });
+  }, [activePreviewTabId, isRightSidebarCollapsed, isRightSidebarMaximized, openPreviewTabIds, openedMarkdownTabs, previewHydrated, projectDirectoryPath, rightPanelMode, rightSidebarWidth]);
 
   useEffect(() => {
     if (!window.splitspace) {
@@ -457,10 +541,14 @@ export function App() {
   );
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
   const openSessionTabs = openSessionTabIds.map((id) => sessions.find((session) => session.id === id)).filter(Boolean) as UiSession[];
-  const filteredSessions = sessions.filter((session) => session.title.toLowerCase().includes(query.toLowerCase()));
+  const workspaceSessions = sessions.filter((session) => session.kind !== 'inbox');
+  const filteredSessions = workspaceSessions.filter((session) => session.title.toLowerCase().includes(query.toLowerCase()));
   const isNewTaskEmpty = Boolean(activeSession?.isNewTask && activeSession.messages.length === 0);
   const activeSessionRunId = activeSession ? activeRunIds[activeSession.id] : undefined;
-  const previewTabs = useMemo(() => [emptyMarkdownTab, ...openedMarkdownTabs], [openedMarkdownTabs]);
+  const visibleInboxItems = inboxItems.filter((item) => !activeWorkspace?.id || item.workspaceId === activeWorkspace.id);
+  const unreadInboxCount = visibleInboxItems.filter((item) => item.status === 'unread').length;
+  const projectFilesTab = useMemo(() => createProjectFilesTab(activeWorkspace, snapshot.fileNodes, projectDirectoryPath), [activeWorkspace, projectDirectoryPath, snapshot.fileNodes]);
+  const previewTabs = useMemo(() => [projectFilesTab, ...openedMarkdownTabs], [openedMarkdownTabs, projectFilesTab]);
   const openPreviewTabs = openPreviewTabIds.map((id) => previewTabs.find((tab) => tab.id === id)).filter(Boolean) as PreviewTab[];
   const activePreviewTab = openPreviewTabs.find((tab) => tab.id === activePreviewTabId) ?? openPreviewTabs[0];
 
@@ -480,11 +568,28 @@ export function App() {
     }
   };
 
+  const deleteSession = (sessionId: string) => {
+    const fallbackId = openSessionTabIds.find((id) => id !== sessionId) ?? sessions.find((session) => session.id !== sessionId)?.id ?? '';
+    setSessions((current) => current.filter((session) => session.id !== sessionId));
+    setOpenSessionTabIds((current) => {
+      const next = current.filter((id) => id !== sessionId);
+      return next.length > 0 ? next : fallbackId ? [fallbackId] : [];
+    });
+    setActiveRunIds((current) => {
+      const next = { ...current };
+      delete next[sessionId];
+      return next;
+    });
+    if (activeSessionId === sessionId) {
+      setActiveSessionId(fallbackId);
+    }
+  };
+
   const closePreviewTab = (tabId: string) => {
-    const fallbackId = openPreviewTabIds.find((id) => id !== tabId) ?? emptyMarkdownTab.id;
+    const fallbackId = openPreviewTabIds.find((id) => id !== tabId) ?? projectFilesTabId;
     setOpenPreviewTabIds((current) => {
       const next = current.filter((id) => id !== tabId);
-      return next.length > 0 ? next : [emptyMarkdownTab.id];
+      return next.length > 0 ? next : [projectFilesTabId];
     });
     if (activePreviewTabId === tabId) {
       setActivePreviewTabId(fallbackId);
@@ -494,13 +599,8 @@ export function App() {
     }
   };
 
-  const openMarkdownDocument = async () => {
-    if (!window.splitspace) {
-      return;
-    }
-
-    const result = await window.splitspace.openMarkdownDocument();
-    if (result.canceled || !result.path) {
+  const openMarkdownResult = (result: { path?: string; title?: string; markdown?: string }) => {
+    if (!result.path) {
       return;
     }
 
@@ -510,7 +610,8 @@ export function App() {
       path: result.path,
       badge: 'Markdown',
       description: '本地 Markdown 文档',
-      markdown: result.markdown ?? ''
+      markdown: result.markdown ?? '',
+      kind: 'markdown'
     };
 
     setOpenedMarkdownTabs((current) => {
@@ -525,7 +626,43 @@ export function App() {
     setOpenPreviewTabIds((current) => (current.includes(nextTab.id) ? current : [...current, nextTab.id]));
     setActivePreviewTabId(nextTab.id);
     setRightPanelMode('preview');
-    setIsRightSidebarMaximized(false);
+    setIsRightSidebarCollapsed(false);
+  };
+
+  const openMarkdownDocument = async () => {
+    if (!window.splitspace) {
+      return;
+    }
+
+    const result = await window.splitspace.openMarkdownDocument();
+    if (result.canceled || !result.path) {
+      return;
+    }
+
+    openMarkdownResult(result);
+  };
+
+  const openMarkdownPath = async (documentPath: string) => {
+    if (!window.splitspace) {
+      return;
+    }
+    const result = await window.splitspace.readMarkdownDocument({ path: resolveWorkspaceDocumentPath(activeWorkspace, documentPath) });
+    openMarkdownResult(result);
+  };
+
+  const openProjectDirectory = (directoryPath: string) => {
+    setProjectDirectoryPath(directoryPath);
+    setOpenPreviewTabIds((current) => (current.includes(projectFilesTabId) ? current : [projectFilesTabId, ...current]));
+    setActivePreviewTabId(projectFilesTabId);
+    setRightPanelMode('preview');
+    setIsRightSidebarCollapsed(false);
+  };
+
+  const selectProjectFileNode = (path: string, _type: 'file' | 'directory') => {
+    setProjectDirectoryPath(path);
+    setOpenPreviewTabIds((current) => (current.includes(projectFilesTabId) ? current : [projectFilesTabId, ...current]));
+    setActivePreviewTabId(projectFilesTabId);
+    setRightPanelMode('preview');
     setIsRightSidebarCollapsed(false);
   };
 
@@ -607,12 +744,26 @@ export function App() {
       title: `新任务 ${sessions.length + 1}`,
       updatedAt: '刚刚',
       status: 'idle',
+      engineProfileId: activeSession?.engineProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex',
       isNewTask: true,
       messages: []
     };
     setSessions((current) => [newSession, ...current]);
     setActiveSessionId(newSession.id);
     setOpenSessionTabIds((current) => [...current, newSession.id]);
+    setDraft('');
+  };
+
+  const openInboxSession = () => {
+    const inboxSession = createInboxSession(visibleInboxItems);
+    setSessions((current) => {
+      if (current.some((session) => session.id === inboxSessionId)) {
+        return current;
+      }
+      return [inboxSession, ...current];
+    });
+    setActiveSessionId(inboxSessionId);
+    setOpenSessionTabIds((current) => (current.includes(inboxSessionId) ? current : [...current, inboxSessionId]));
     setDraft('');
   };
 
@@ -638,6 +789,29 @@ export function App() {
     };
     const shouldUsePromptAsTitle = Boolean(activeSession.isNewTask && activeSession.messages.length === 0);
     const nextSessionTitle = shouldUsePromptAsTitle ? createTaskTitleFromPrompt(prompt) : activeSession.title;
+
+    if (activeSession.kind === 'inbox') {
+      const agentMessage: UiMessage = {
+        id: `inbox-agent-${Date.now()}`,
+        role: 'assistant',
+        status: 'complete',
+        content: createInboxAgentReply(prompt, visibleInboxItems)
+      };
+
+      setDraft('');
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === activeSession.id
+            ? {
+                ...session,
+                updatedAt: '刚刚',
+                messages: [...session.messages, userMessage, agentMessage]
+              }
+            : session
+        )
+      );
+      return;
+    }
 
     setDraft('');
     setSessions((current) =>
@@ -704,6 +878,7 @@ export function App() {
       <TitleBar
         activeSessionId={activeSession?.id ?? ''}
         sessionTabs={openSessionTabs}
+        engineProfiles={snapshot.engineProfiles}
         previewTabs={openPreviewTabs}
         activePreviewTabId={activePreviewTab?.id ?? ''}
         isLeftSidebarCollapsed={isLeftSidebarCollapsed}
@@ -715,7 +890,6 @@ export function App() {
         onCreateSessionTab={createTask}
         onSelectPreviewTab={setActivePreviewTabId}
         onClosePreviewTab={closePreviewTab}
-        onOpenMarkdownDocument={openMarkdownDocument}
         onToggleLeftSidebar={() => setIsLeftSidebarCollapsed((collapsed) => !collapsed)}
         onToggleRightSidebar={() => {
           setIsRightSidebarMaximized(false);
@@ -730,11 +904,14 @@ export function App() {
           sessions={filteredSessions}
           activeSessionId={activeSession?.id ?? ''}
           searchOpen={searchOpen}
+          unreadInboxCount={unreadInboxCount}
           query={query}
           onQueryChange={setQuery}
           onCreateTask={createTask}
+          onOpenInboxSession={openInboxSession}
           onToggleSearch={() => setSearchOpen((open) => !open)}
           onSelectSession={openSession}
+          onDeleteSession={deleteSession}
         />
       )}
       <WorkspacePanel
@@ -757,6 +934,8 @@ export function App() {
       {!isRightSidebarCollapsed && rightPanelMode === 'preview' && activePreviewTab && (
         <RulePreview
           tab={activePreviewTab}
+          workspace={activeWorkspace}
+          fileNodes={snapshot.fileNodes}
           annotations={previewAnnotations.filter((annotation) => annotation.tabId === activePreviewTab.id)}
           annotationDraft={previewAnnotationDraft?.tabId === activePreviewTab.id ? previewAnnotationDraft : null}
           onStartAnnotation={startPreviewAnnotation}
@@ -765,6 +944,9 @@ export function App() {
           onConfirmDraft={confirmPreviewAnnotation}
           onRemoveAnnotation={(annotationId) => setPreviewAnnotations((current) => current.filter((annotation) => annotation.id !== annotationId))}
           onOpenDocument={openMarkdownDocument}
+          onOpenDirectory={openProjectDirectory}
+          onOpenFile={openMarkdownPath}
+          onSelectFileNode={selectProjectFileNode}
         />
       )}
     </main>
@@ -775,6 +957,7 @@ function mapSessions(sourceSessions: Session[]): UiSession[] {
   return sourceSessions.map((session) => ({
     id: session.id,
     projectLabel: 'Splitspace',
+    engineProfileId: session.engineProfileId,
     title: session.title,
     updatedAt: session.updatedAt,
     status: session.status,
@@ -825,6 +1008,78 @@ function writeLocalSessionState(state: SessionPersistenceState) {
   }
 }
 
+function readPersistedPreviewState(): PreviewPersistenceState | null {
+  try {
+    const rawValue = window.localStorage.getItem(previewPersistenceKey);
+    const parsed = rawValue ? (JSON.parse(rawValue) as Partial<PreviewPersistenceState>) : null;
+    if (!parsed || parsed.version !== 1) {
+      return null;
+    }
+    return {
+      version: 1,
+      projectDirectoryPath: typeof parsed.projectDirectoryPath === 'string' ? parsed.projectDirectoryPath : '',
+      openDocuments: Array.isArray(parsed.openDocuments)
+        ? parsed.openDocuments.filter(
+            (document): document is { id: string; path: string; title: string } =>
+              typeof document?.id === 'string' && typeof document.path === 'string' && typeof document.title === 'string'
+          )
+        : [],
+      openPreviewTabIds: Array.isArray(parsed.openPreviewTabIds) ? parsed.openPreviewTabIds.filter((id): id is string => typeof id === 'string') : [],
+      activePreviewTabId: typeof parsed.activePreviewTabId === 'string' ? parsed.activePreviewTabId : projectFilesTabId,
+      rightPanelMode: parsed.rightPanelMode === 'terminal' ? 'terminal' : 'preview',
+      isRightSidebarCollapsed: Boolean(parsed.isRightSidebarCollapsed),
+      isRightSidebarMaximized: Boolean(parsed.isRightSidebarMaximized),
+      rightSidebarWidth: typeof parsed.rightSidebarWidth === 'number' ? parsed.rightSidebarWidth : 520
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedPreviewState(state: PreviewPersistenceState) {
+  try {
+    window.localStorage.setItem(previewPersistenceKey, JSON.stringify(state));
+  } catch {
+    // Ignore quota or private-mode failures; runtime state remains available in memory.
+  }
+}
+
+async function restorePreviewDocuments(documents: PreviewPersistenceState['openDocuments']): Promise<PreviewTab[]> {
+  const restoredDocuments = await Promise.all(
+    documents.map(async (document) => {
+      try {
+        const result = await window.splitspace?.readMarkdownDocument({ path: document.path });
+        return {
+          id: document.id,
+          title: result?.title ?? document.title,
+          path: result?.path ?? document.path,
+          badge: 'Markdown',
+          description: '本地 Markdown 文档',
+          markdown: result?.markdown ?? ''
+        } satisfies PreviewTab;
+      } catch {
+        return {
+          id: document.id,
+          title: document.title,
+          path: document.path,
+          badge: 'Markdown',
+          description: '本地 Markdown 文档',
+          markdown: `# 无法重新打开文档\n\n${document.path}`
+        } satisfies PreviewTab;
+      }
+    })
+  );
+  return restoredDocuments;
+}
+
+function normalizeOpenPreviewTabs(openIds: string[], availableTabs: Set<string>, activePreviewTabId: string) {
+  const normalized = openIds.filter((id, index, source) => availableTabs.has(id) && source.indexOf(id) === index);
+  if (activePreviewTabId && availableTabs.has(activePreviewTabId) && !normalized.includes(activePreviewTabId)) {
+    normalized.unshift(activePreviewTabId);
+  }
+  return normalized.length > 0 ? normalized : [projectFilesTabId];
+}
+
 function normalizePersistedSessionState(parsed: Partial<PersistedSessionState> | null): SessionPersistenceState | null {
   if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.sessions)) {
     return null;
@@ -832,6 +1087,7 @@ function normalizePersistedSessionState(parsed: Partial<PersistedSessionState> |
   const sessions = parsed.sessions.filter(isPersistedUiSession).map((session) => ({
     ...session,
     projectLabel: session.projectLabel ?? 'Splitspace',
+    engineProfileId: session.engineProfileId ?? 'engine-codex',
     status: session.status === 'running' ? 'idle' : session.status,
     messages: session.messages.map((message) => (message.status === 'streaming' ? { ...message, status: 'error' as const } : message))
   }));
@@ -843,8 +1099,15 @@ function normalizePersistedSessionState(parsed: Partial<PersistedSessionState> |
   };
 }
 
+function resolveWorkspaceDocumentPath(workspace: Workspace | undefined, documentPath: string) {
+  if (!workspace || documentPath.startsWith('/')) {
+    return documentPath;
+  }
+  return `${workspace.rootPath.replace(/\/$/, '')}/${documentPath.replace(/^\//, '')}`;
+}
+
 function mergePersistedSessions(snapshotSessions: UiSession[], persistedSessions: UiSession[]) {
-  const merged = [...persistedSessions];
+  const merged = persistedSessions.filter((session) => session.id !== inboxSessionId && session.kind !== 'inbox');
   const seenIds = new Set(merged.map((session) => session.id));
   for (const session of snapshotSessions) {
     if (!seenIds.has(session.id)) {
@@ -991,9 +1254,84 @@ function createTaskTitleFromPrompt(prompt: string) {
   return fallback.length > 28 ? `${fallback.slice(0, 28)}…` : fallback;
 }
 
+function getSessionProviderIcon(session: UiSession, engineProfiles: EngineProfile[]) {
+  const profile = engineProfiles.find((engineProfile) => engineProfile.id === session.engineProfileId);
+  return {
+    src: claudeLogo,
+    label: profile?.displayName ?? profile?.provider ?? 'Claude Code'
+  };
+}
+
+function getInboxTypeLabel(item: InboxItem) {
+  const labels: Record<InboxItem['type'], string> = {
+    summary: '摘要',
+    risk: '风险',
+    pending_decision: '待决',
+    mention: '提及',
+    task_update: '任务'
+  };
+
+  return labels[item.type];
+}
+
+function createInboxPushMessages(items: InboxItem[]): UiMessage[] {
+  const intro: UiMessage = {
+    id: 'inbox-intro',
+    role: 'system',
+    status: 'complete',
+    content: '这里是收件箱会话。Server 端 Pi Agent 会把团队共享 Context 中的摘要、风险和待决事项持续推送到这里。你可以直接在下方 Composer 里追问这些团队信息。'
+  };
+
+  if (items.length === 0) {
+    return [
+      intro,
+      {
+        id: 'inbox-empty',
+        role: 'assistant',
+        status: 'complete',
+        content: '目前还没有新的团队推送。后续 Server 端 Pi Agent 产生摘要、风险或待决事项后，会进入这个会话。'
+      }
+    ];
+  }
+
+  return [
+    intro,
+    ...items.map((item) => ({
+      id: `inbox-push-${item.id}`,
+      role: 'assistant' as const,
+      status: 'complete' as const,
+      content: `**${getInboxTypeLabel(item)}｜${item.title}**\n\n${item.summary}`
+    }))
+  ];
+}
+
+function createInboxSession(items: InboxItem[]): UiSession {
+  return {
+    id: inboxSessionId,
+    projectLabel: 'Splitspace',
+    kind: 'inbox',
+    engineProfileId: 'server-pi-agent',
+    title: '收件箱 · Pi Agent',
+    updatedAt: '刚刚',
+    status: 'idle',
+    messages: createInboxPushMessages(items)
+  };
+}
+
+function createInboxAgentReply(prompt: string, items: InboxItem[]) {
+  const unreadItems = items.filter((item) => item.status === 'unread');
+  const focusItems = unreadItems.length > 0 ? unreadItems : items;
+  const itemSummary = focusItems.length > 0
+    ? focusItems.slice(0, 3).map((item) => `- ${getInboxTypeLabel(item)}：${item.title}`).join('\n')
+    : '- 暂无新的团队推送';
+
+  return `我是 Server 端 Pi Agent。你刚才问的是：${prompt}\n\n我会基于当前收件箱里的团队推送来回答。当前可参考的信息有：\n${itemSummary}\n\n后续接入 Server 后，这里会基于真实 Workspace Context、团队任务、决策和摘要进行回答。`;
+}
+
 function TitleBar({
   activeSessionId,
   sessionTabs,
+  engineProfiles,
   previewTabs,
   activePreviewTabId,
   isLeftSidebarCollapsed,
@@ -1005,7 +1343,6 @@ function TitleBar({
   onCreateSessionTab,
   onSelectPreviewTab,
   onClosePreviewTab,
-  onOpenMarkdownDocument,
   onToggleLeftSidebar,
   onToggleRightSidebar,
   onToggleRightSidebarMaximized,
@@ -1013,6 +1350,7 @@ function TitleBar({
 }: {
   activeSessionId: string;
   sessionTabs: UiSession[];
+  engineProfiles: EngineProfile[];
   previewTabs: PreviewTab[];
   activePreviewTabId: string;
   isLeftSidebarCollapsed: boolean;
@@ -1024,7 +1362,6 @@ function TitleBar({
   onCreateSessionTab: () => void;
   onSelectPreviewTab: (tabId: string) => void;
   onClosePreviewTab: (tabId: string) => void;
-  onOpenMarkdownDocument: () => void;
   onToggleLeftSidebar: () => void;
   onToggleRightSidebar: () => void;
   onToggleRightSidebarMaximized: () => void;
@@ -1041,37 +1378,44 @@ function TitleBar({
         {isLeftSidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
       </button>
       <nav className="tab-strip" aria-label="Conversation tabs">
-        {sessionTabs.map((tab) => (
-          <button
-            className={`conversation-tab ${tab.id === activeSessionId ? 'active' : ''} ${tab.status === 'running' ? 'running' : ''}`}
-            key={tab.id}
-            type="button"
-            onClick={() => onSelectSessionTab(tab.id)}
-          >
-            {tab.status === 'running' ? <Loader2 size={13} className="spin" /> : <FileText size={13} />}
-            <span>{tab.title}</span>
-            <span className="tab-status-dot" aria-hidden="true" />
-            <span
-              className="tab-close"
-              role="button"
-              tabIndex={0}
-              aria-label={`Close ${tab.title}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onCloseSessionTab(tab.id);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
+        {sessionTabs.map((tab) => {
+          const providerIcon = getSessionProviderIcon(tab, engineProfiles);
+          return (
+            <button
+              className={`conversation-tab ${tab.id === activeSessionId ? 'active' : ''} ${tab.status === 'running' ? 'running' : ''}`}
+              key={tab.id}
+              type="button"
+              onClick={() => onSelectSessionTab(tab.id)}
+            >
+              {tab.status === 'running' ? (
+                <Loader2 size={13} className="spin" />
+              ) : (
+                <img className="tab-provider-icon" src={providerIcon.src} alt={providerIcon.label} />
+              )}
+              <span>{tab.title}</span>
+              <span className="tab-status-dot" aria-hidden="true" />
+              <span
+                className="tab-close"
+                role="button"
+                tabIndex={0}
+                aria-label={`Close ${tab.title}`}
+                onClick={(event) => {
                   event.stopPropagation();
                   onCloseSessionTab(tab.id);
-                }
-              }}
-            >
-              <X size={11} />
-            </span>
-          </button>
-        ))}
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onCloseSessionTab(tab.id);
+                  }
+                }}
+              >
+                <X size={11} />
+              </span>
+            </button>
+          );
+        })}
         <button className="toolbar-button" aria-label="New conversation tab" type="button" onClick={onCreateSessionTab}>
           <Plus size={15} />
         </button>
@@ -1109,9 +1453,6 @@ function TitleBar({
                 </span>
               </button>
             ))}
-            <button className="toolbar-button document-open-button" aria-label="打开 Markdown 文档" title="打开 Markdown 文档" type="button" onClick={onOpenMarkdownDocument}>
-              <FolderOpen size={15} />
-            </button>
           </nav>
         )}
         {!isRightSidebarCollapsed && rightPanelMode === 'terminal' && (
@@ -1170,21 +1511,27 @@ function LeftNavigation({
   sessions,
   activeSessionId,
   searchOpen,
+  unreadInboxCount,
   query,
   onQueryChange,
   onCreateTask,
+  onOpenInboxSession,
   onToggleSearch,
-  onSelectSession
+  onSelectSession,
+  onDeleteSession
 }: {
   activeWorkspace?: Workspace;
   sessions: UiSession[];
   activeSessionId: string;
   searchOpen: boolean;
+  unreadInboxCount: number;
   query: string;
   onQueryChange: (query: string) => void;
   onCreateTask: (projectLabel?: string) => void;
+  onOpenInboxSession: () => void;
   onToggleSearch: () => void;
   onSelectSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => void;
 }) {
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set(['Splitspace']));
   const projectRows = [
@@ -1208,6 +1555,12 @@ function LeftNavigation({
   const sessionsByProject = (projectLabel: string) => sessions.filter((session) => (session.projectLabel ?? 'Splitspace') === projectLabel);
   const activeSessionProjectLabel = sessions.find((session) => session.id === activeSessionId)?.projectLabel ?? 'Splitspace';
 
+  const confirmDeleteSession = (session: UiSession) => {
+    if (window.confirm(`删除任务会话「${session.title}」？`)) {
+      onDeleteSession(session.id);
+    }
+  };
+
   useEffect(() => {
     if (!activeSessionProjectLabel) {
       return;
@@ -1221,6 +1574,28 @@ function LeftNavigation({
       return next;
     });
   }, [activeSessionProjectLabel]);
+
+  useEffect(() => {
+    if (!searchOpen || !query.trim()) {
+      return;
+    }
+
+    const matchedProjectLabels = projectRows
+      .map((row) => row.label)
+      .filter((label) => sessionsByProject(label).length > 0);
+
+    if (matchedProjectLabels.length === 0) {
+      return;
+    }
+
+    setExpandedProjects((current) => {
+      const next = new Set(current);
+      for (const label of matchedProjectLabels) {
+        next.add(label);
+      }
+      return next;
+    });
+  }, [query, searchOpen, sessions]);
 
   return (
     <aside className="left-nav">
@@ -1236,6 +1611,11 @@ function LeftNavigation({
         <button className="nav-action" onClick={onToggleSearch}>
           <Search size={15} />
           <span>搜索</span>
+        </button>
+        <button className="nav-action inbox-action" type="button" onClick={onOpenInboxSession}>
+          <InboxIcon size={15} />
+          <span>收件箱</span>
+          {unreadInboxCount > 0 && <b className="nav-badge">{unreadInboxCount}</b>}
         </button>
         <button className="nav-action disabled" title="自动化功能暂未实现">
           <Workflow size={15} />
@@ -1277,15 +1657,23 @@ function LeftNavigation({
                 </div>
                 {expanded &&
                   sessionsByProject(row.label).map((session) => (
-                    <button
-                      className={`tree-row session ${session.id === activeSessionId ? 'active' : ''}`}
+                    <div
+                      className={`sidebar-session-row ${session.id === activeSessionId ? 'active' : ''}`}
                       key={session.id}
-                      onClick={() => onSelectSession(session.id)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        confirmDeleteSession(session);
+                      }}
                     >
-                      <img className="provider-icon" src={claudeLogo} alt="Claude Code" />
-                      <span>{session.title}</span>
-                      <time>{session.updatedAt}</time>
-                    </button>
+                      <button className="tree-row session" type="button" onClick={() => onSelectSession(session.id)}>
+                        <img className="provider-icon" src={claudeLogo} alt="Claude Code" />
+                        <span>{session.title}</span>
+                        <time>{session.updatedAt}</time>
+                      </button>
+                      <button className="session-delete-button" type="button" aria-label={`删除 ${session.title}`} onClick={() => confirmDeleteSession(session)}>
+                        <X size={12} />
+                      </button>
+                    </div>
                   ))}
               </div>
             );
@@ -1708,6 +2096,8 @@ function PopoverPill({ icon: Icon, label, strong = false }: { icon: typeof Bot; 
 
 function RulePreview({
   tab,
+  workspace,
+  fileNodes,
   annotations,
   annotationDraft,
   onStartAnnotation,
@@ -1715,9 +2105,14 @@ function RulePreview({
   onCancelDraft,
   onConfirmDraft,
   onRemoveAnnotation,
-  onOpenDocument
+  onOpenDocument,
+  onOpenDirectory,
+  onOpenFile,
+  onSelectFileNode
 }: {
   tab: PreviewTab;
+  workspace?: Workspace;
+  fileNodes: FileNode[];
   annotations: PreviewAnnotation[];
   annotationDraft: PreviewAnnotationDraft;
   onStartAnnotation: (tabId: string, lineRange: { startLine: number; endLine: number }) => void;
@@ -1726,7 +2121,11 @@ function RulePreview({
   onConfirmDraft: () => void;
   onRemoveAnnotation: (annotationId: string) => void;
   onOpenDocument: () => void;
+  onOpenDirectory: (directoryPath: string) => void;
+  onOpenFile: (filePath: string) => void;
+  onSelectFileNode: (path: string, type: 'file' | 'directory') => void;
 }) {
+  const isDirectoryTab = tab.kind === 'directory';
   const [mode, setMode] = useState<'preview' | 'edit'>(tab.isEmpty ? 'edit' : 'preview');
   const [showOutline, setShowOutline] = useState(false);
   const [showCopyMenu, setShowCopyMenu] = useState(false);
@@ -1743,7 +2142,7 @@ function RulePreview({
 
   const outline = useMemo(() => extractMarkdownOutline(markdownValue), [markdownValue]);
   const markdownStats = useMemo(() => getMarkdownStats(markdownValue), [markdownValue]);
-  const breadcrumbPath = useMemo(() => formatBreadcrumbPath(tab.path), [tab.path]);
+  const breadcrumbSegments = useMemo(() => getBreadcrumbSegments(tab.path, workspace), [tab.path, workspace]);
   const annotationCount = annotations.length;
 
   const copyMarkdown = () => {
@@ -1761,15 +2160,16 @@ function RulePreview({
       <header className="markdown-window-header">
         <div className="markdown-header-title-block">
           <h2>{tab.title}</h2>
-          <p title={breadcrumbPath}>{breadcrumbPath}</p>
+          <BreadcrumbPath
+            segments={breadcrumbSegments}
+            onOpenDirectory={onOpenDirectory}
+          />
         </div>
         <div className="markdown-header-actions">
-          <button type="button" className="markdown-open-document-button" onClick={onOpenDocument}>
+          <button type="button" className="markdown-open-document-button" onClick={onOpenDocument} aria-label="打开 Markdown 文件" title="打开 Markdown 文件">
             <FolderOpen size={14} />
-            <span>打开</span>
           </button>
-          <span>{tab.badge}</span>
-          <div className="markdown-copy-menu-wrap">
+          {!isDirectoryTab && <div className="markdown-copy-menu-wrap">
             <button
               type="button"
               className={`markdown-header-icon-button ${showCopyMenu ? 'active' : ''}`}
@@ -1794,14 +2194,23 @@ function RulePreview({
                 </button>
               </div>
             )}
-          </div>
-          <button type="button" className="markdown-header-icon-button" aria-label="用外部软件打开" title="用外部软件打开">
+          </div>}
+          {!isDirectoryTab && <button type="button" className="markdown-header-icon-button" aria-label="用外部软件打开" title="用外部软件打开">
             <ExternalLink size={14} />
-          </button>
+          </button>}
         </div>
       </header>
 
-      <section className="markdown-window-body" aria-label={`${tab.title} Markdown ${mode}`}>
+      {isDirectoryTab ? (
+        <ProjectDirectoryPreview
+          workspace={workspace}
+          fileNodes={fileNodes}
+          directoryPath={tab.directoryPath ?? ''}
+          onOpenDirectory={onOpenDirectory}
+          onOpenFile={onOpenFile}
+          onSelectFileNode={onSelectFileNode}
+        />
+      ) : <section className="markdown-window-body" aria-label={`${tab.title} Markdown ${mode}`}>
         {showOutline && (
           <FloatingMarkdownOutline outline={outline} onClose={() => setShowOutline(false)} />
         )}
@@ -1831,9 +2240,9 @@ function RulePreview({
             />
           )}
         </div>
-      </section>
+      </section>}
 
-      <footer className="markdown-window-footer">
+      {!isDirectoryTab && <footer className="markdown-window-footer">
         <div className="markdown-footer-stats">
           <span>{markdownStats.lines} 行</span>
           <span>{markdownStats.characters} 字</span>
@@ -1856,7 +2265,7 @@ function RulePreview({
             <ListTree size={14} />
           </button>
         </div>
-      </footer>
+      </footer>}
     </aside>
   );
 }
@@ -2063,12 +2472,295 @@ function extractMarkdownOutline(markdown: string) {
     .filter(Boolean) as Array<{ level: number; text: string; line: number }>;
 }
 
-function formatBreadcrumbPath(path: string) {
-  const normalizedPath = path.replace(/^\.?\//, '').trim();
-  const splitspaceIndex = normalizedPath.lastIndexOf('/Splitspace/');
-  const relativePath = splitspaceIndex >= 0 ? normalizedPath.slice(splitspaceIndex + '/Splitspace/'.length) : normalizedPath;
-  const segments = relativePath.split('/').map((segment) => segment.trim()).filter(Boolean);
-  return segments.length > 0 ? segments.join(' > ') : path;
+type BreadcrumbSegment = {
+  label: string;
+  directoryPath: string;
+  clickable: boolean;
+};
+
+function getBreadcrumbSegments(pathValue: string, workspace?: Workspace): BreadcrumbSegment[] {
+  const normalizedPath = normalizeDocumentPath(pathValue, workspace);
+  const segments = normalizedPath.split('/').map((segment) => segment.trim()).filter(Boolean);
+  if (segments.length === 0) {
+    return [{ label: workspace?.name ?? '当前项目', directoryPath: '', clickable: true }];
+  }
+  return segments.map((segment, index) => {
+    const isLast = index === segments.length - 1;
+    const directoryPath = isLast ? segments.slice(0, index).join('/') : segments.slice(0, index + 1).join('/');
+    return {
+      label: segment,
+      directoryPath,
+      clickable: directoryPath !== '' || !isLast
+    };
+  });
+}
+
+function normalizeDocumentPath(pathValue: string, workspace?: Workspace) {
+  const trimmedPath = pathValue.replace(/^\.?\//, '').trim();
+  if (workspace?.rootPath && trimmedPath.startsWith(workspace.rootPath)) {
+    return trimmedPath.slice(workspace.rootPath.length).replace(/^\//, '');
+  }
+  const splitspaceIndex = trimmedPath.lastIndexOf('/Splitspace/');
+  return splitspaceIndex >= 0 ? trimmedPath.slice(splitspaceIndex + '/Splitspace/'.length) : trimmedPath;
+}
+
+function BreadcrumbPath({ segments, onOpenDirectory }: { segments: BreadcrumbSegment[]; onOpenDirectory: (directoryPath: string) => void }) {
+  return (
+    <nav className="markdown-breadcrumb-path" aria-label="文档路径">
+      {segments.map((segment, index) => (
+        <span key={`${segment.directoryPath}-${segment.label}-${index}`} className="markdown-breadcrumb-segment">
+          {index > 0 && <span className="markdown-breadcrumb-separator">&gt;</span>}
+          {segment.clickable ? (
+            <button type="button" title={`打开目录 ${segment.directoryPath || '项目根目录'}`} onClick={() => onOpenDirectory(segment.directoryPath)}>
+              {segment.label}
+            </button>
+          ) : (
+            <span title={segment.label}>{segment.label}</span>
+          )}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+type ProjectFileTreeNode = {
+  id: string;
+  name: string;
+  path: string;
+  type: 'file' | 'directory';
+  children: ProjectFileTreeNode[];
+};
+
+function ProjectDirectoryPreview({
+  workspace,
+  fileNodes,
+  directoryPath,
+  onOpenDirectory,
+  onOpenFile,
+  onSelectFileNode
+}: {
+  workspace?: Workspace;
+  fileNodes: FileNode[];
+  directoryPath: string;
+  onOpenDirectory: (directoryPath: string) => void;
+  onOpenFile: (filePath: string) => void;
+  onSelectFileNode: (path: string, type: 'file' | 'directory') => void;
+}) {
+  const treeNodes = useMemo(() => buildProjectFileTree(fileNodes), [fileNodes]);
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(getDirectoryAncestorPaths(directoryPath)));
+  const [selectedPath, setSelectedPath] = useState(directoryPath);
+
+  useEffect(() => {
+    setSelectedPath(directoryPath);
+    setExpandedPaths((current) => {
+      const next = new Set(current);
+      for (const path of getDirectoryAncestorPaths(directoryPath)) {
+        next.add(path);
+      }
+      if (directoryPath) {
+        next.add(directoryPath);
+      }
+      return next;
+    });
+  }, [directoryPath]);
+
+  const toggleDirectory = (path: string) => {
+    setExpandedPaths((current) => {
+      const next = new Set(current);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+      return next;
+    });
+  };
+
+  const openDirectory = (path: string) => {
+    setSelectedPath(path);
+    setExpandedPaths((current) => new Set([...current, ...getDirectoryAncestorPaths(path), path]));
+    onOpenDirectory(path);
+  };
+
+  const selectNode = (path: string, type: 'file' | 'directory') => {
+    setSelectedPath(path);
+    onSelectFileNode(path, type);
+  };
+
+  return (
+    <section className="project-directory-browser file-tree-panel" aria-label={`${workspace?.name ?? '项目'} 文件目录`}>
+      <div className="file-tree-list">
+        {treeNodes.length > 0 ? (
+          treeNodes.map((node) => (
+            <ProjectFileTreeNodeRow
+              key={node.path}
+              node={node}
+              depth={0}
+              selectedPath={selectedPath}
+              expandedPaths={expandedPaths}
+              onSelect={selectNode}
+              onToggleDirectory={toggleDirectory}
+              onOpenDirectory={openDirectory}
+              onOpenFile={onOpenFile}
+            />
+          ))
+        ) : (
+          <div className="file-tree-empty">暂无文件</div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function ProjectFileTreeNodeRow({
+  node,
+  depth,
+  selectedPath,
+  expandedPaths,
+  onSelect,
+  onToggleDirectory,
+  onOpenDirectory,
+  onOpenFile
+}: {
+  node: ProjectFileTreeNode;
+  depth: number;
+  selectedPath: string;
+  expandedPaths: Set<string>;
+  onSelect: (path: string, type: 'file' | 'directory') => void;
+  onToggleDirectory: (path: string) => void;
+  onOpenDirectory: (path: string) => void;
+  onOpenFile: (path: string) => void;
+}) {
+  const isFolder = node.type === 'directory';
+  const isExpanded = isFolder && expandedPaths.has(node.path);
+  const hasChildren = node.children.length > 0;
+
+  return (
+    <div>
+      <div className="file-tree-row-wrap">
+        <button
+          type="button"
+          className={`file-tree-row ${isFolder ? 'is-folder' : 'is-file'} ${isExpanded ? 'is-expanded' : ''} ${selectedPath === node.path ? 'is-selected' : ''}`}
+          style={{ paddingLeft: `${depth * 10}px` }}
+          onClick={() => onSelect(node.path, node.type)}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            if (isFolder) {
+              onOpenDirectory(node.path);
+              return;
+            }
+            onOpenFile(node.path);
+          }}
+        >
+          {isFolder && hasChildren ? (
+            <span
+              className={`file-tree-chevron ${isExpanded ? 'is-open' : ''}`}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onToggleDirectory(node.path);
+              }}
+            >
+              &rsaquo;
+            </span>
+          ) : (
+            <span className="file-tree-spacer" aria-hidden />
+          )}
+          <span className="file-tree-icon" aria-hidden>
+            {isFolder ? (isExpanded ? <FolderOpen size={13} /> : <Folder size={13} />) : renderProjectFileIcon(node.name)}
+          </span>
+          <span className="file-tree-name">{node.name}</span>
+          {isFolder && (
+            <span className="file-tree-row-action" aria-hidden>
+              <Plus size={15} />
+            </span>
+          )}
+        </button>
+      </div>
+      {isFolder && isExpanded && hasChildren && (
+        <div className="file-tree-children">
+          {node.children.map((child) => (
+            <ProjectFileTreeNodeRow
+              key={child.path}
+              node={child}
+              depth={depth + 1}
+              selectedPath={selectedPath}
+              expandedPaths={expandedPaths}
+              onSelect={onSelect}
+              onToggleDirectory={onToggleDirectory}
+              onOpenDirectory={onOpenDirectory}
+              onOpenFile={onOpenFile}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function renderProjectFileIcon(fileName: string) {
+  const lowerName = fileName.toLowerCase();
+  if (lowerName.endsWith('.md') || lowerName.endsWith('.mdx')) {
+    return <span className="file-tree-file-badge is-markdown">M↓</span>;
+  }
+  if (lowerName.endsWith('.json')) {
+    return <span className="file-tree-file-badge is-json">{`{}`}</span>;
+  }
+  if (lowerName.endsWith('.ts') || lowerName.endsWith('.tsx') || lowerName.endsWith('.js') || lowerName.endsWith('.jsx') || lowerName.endsWith('.py')) {
+    return <FileCode2 size={13} />;
+  }
+  return <FileText size={13} />;
+}
+
+function resolveProjectFileNode(fileNodes: FileNode[], path: string) {
+  if (!path) {
+    return null;
+  }
+  return fileNodes.find((fileNode) => fileNode.path === path) ?? null;
+}
+
+function buildProjectFileTree(fileNodes: FileNode[]): ProjectFileTreeNode[] {
+  const nodesByPath = new Map<string, ProjectFileTreeNode>();
+  const roots: ProjectFileTreeNode[] = [];
+  const sortedNodes = [...fileNodes].sort((first, second) => first.depth - second.depth || first.path.localeCompare(second.path));
+
+  for (const fileNode of sortedNodes) {
+    const node: ProjectFileTreeNode = {
+      id: fileNode.id,
+      name: fileNode.name,
+      path: fileNode.path,
+      type: fileNode.type,
+      children: []
+    };
+    nodesByPath.set(node.path, node);
+    const parentPath = node.path.split('/').slice(0, -1).join('/');
+    const parent = parentPath ? nodesByPath.get(parentPath) : null;
+    if (parent) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  const sortNodes = (nodes: ProjectFileTreeNode[]) => {
+    nodes.sort((first, second) => {
+      if (first.type !== second.type) {
+        return first.type === 'directory' ? -1 : 1;
+      }
+      return first.name.localeCompare(second.name);
+    });
+    nodes.forEach((node) => sortNodes(node.children));
+  };
+  sortNodes(roots);
+  return roots;
+}
+
+function getDirectoryAncestorPaths(directoryPath: string) {
+  if (!directoryPath) {
+    return [];
+  }
+  const segments = directoryPath.split('/').filter(Boolean);
+  return segments.map((_, index) => segments.slice(0, index + 1).join('/'));
 }
 
 function FloatingMarkdownOutline({ outline, onClose }: { outline: Array<{ level: number; text: string; line: number }>; onClose: () => void }) {
