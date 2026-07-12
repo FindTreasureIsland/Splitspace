@@ -1,29 +1,72 @@
 export type EngineStatus = 'available' | 'checking' | 'unavailable' | 'error';
 export type SessionStatus = 'running' | 'idle' | 'archived' | 'error';
+export type RuntimeStatus = EngineStatus;
+export type WorkspaceSyncState = 'local' | 'syncing' | 'synced' | 'pending' | 'failed';
+export type WorkspaceMemberRole = 'owner' | 'member';
+export type WorkspaceMemberStatus = 'invited' | 'active' | 'removed';
+export type TaskStatus = 'draft' | 'ready' | 'running' | 'blocked' | 'completed' | 'canceled' | 'failed';
+export type TaskRunStatus = 'queued' | 'running' | 'success' | 'failed' | 'canceled';
+export type ContextItemType = 'task' | 'message' | 'agent_output' | 'document' | 'decision' | 'file_ref' | 'summary' | 'notification';
+export type ContextItemSyncState = 'local' | 'pending' | 'synced' | 'failed';
+export type InboxItemType = 'summary' | 'risk' | 'pending_decision' | 'mention' | 'task_update';
+export type InboxItemStatus = 'unread' | 'read' | 'resolved' | 'dismissed';
+export type InboxItemPriority = 'low' | 'normal' | 'high' | 'urgent';
+export type SyncOperation = 'create' | 'update' | 'delete';
+export type SyncOutboxStatus = 'pending' | 'syncing' | 'synced' | 'failed';
 
 export interface Workspace {
   id: string;
   name: string;
   rootPath: string;
+  displayPath?: string;
+  ownerId?: string;
+  syncState?: WorkspaceSyncState;
+  settings?: WorkspaceSettings;
+  createdAt?: string;
   lastOpenedAt: string;
   fileCount: number;
   sessionCount: number;
 }
 
-export interface EngineProfile {
+export interface WorkspaceSettings {
+  ignoredGlobs?: string[];
+  defaultRuntimeProfileId?: string;
+}
+
+export interface WorkspaceMember {
+  workspaceId: string;
+  userId: string;
+  displayName: string;
+  role: WorkspaceMemberRole;
+  status: WorkspaceMemberStatus;
+  joinedAt?: string;
+}
+
+export interface RuntimeProfile {
   id: string;
   provider: string;
   displayName: string;
   command: string;
   args: string[];
-  status: EngineStatus;
+  envRef?: string;
+  status: RuntimeStatus;
 }
+
+export type EngineProfile = RuntimeProfile;
 
 export interface ContextRef {
   id: string;
-  type: 'file' | 'directory' | 'selection';
+  workspaceId?: string;
+  taskId?: string;
+  messageId?: string;
+  type: 'file' | 'directory' | 'selection' | 'context_item' | 'task' | 'document';
   path: string;
   label: string;
+  range?: {
+    startLine?: number;
+    endLine?: number;
+  };
+  snapshotHash?: string;
 }
 
 export interface Message {
@@ -45,6 +88,117 @@ export interface Session {
   messages: Message[];
 }
 
+export interface Task {
+  id: string;
+  workspaceId: string;
+  title: string;
+  goal: string;
+  status: TaskStatus;
+  runtimeProfileId: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  participantUserIds?: string[];
+  expectedOutput?: string;
+  contextRefs?: ContextRef[];
+}
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  runtimeProfileId: string;
+  status: TaskRunStatus;
+  startedAt: string;
+  endedAt?: string;
+  exitCode?: number | null;
+}
+
+export interface ContextItem {
+  id: string;
+  workspaceId: string;
+  type: ContextItemType;
+  sourceId?: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  version: number;
+  syncState: ContextItemSyncState;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SyncOutboxItem {
+  id: string;
+  workspaceId: string;
+  entityType: 'workspace' | 'task' | 'task_run' | 'message' | 'context_item' | 'inbox_item';
+  entityId: string;
+  operation: SyncOperation;
+  payload: Record<string, unknown>;
+  status: SyncOutboxStatus;
+  createdAt: string;
+  updatedAt?: string;
+  error?: string;
+}
+
+export interface InboxItem {
+  id: string;
+  workspaceId: string;
+  recipientUserId: string;
+  sourceContextItemId?: string;
+  type: InboxItemType;
+  title: string;
+  summary: string;
+  status: InboxItemStatus;
+  priority: InboxItemPriority;
+  createdAt: string;
+  updatedAt?: string;
+  target?: {
+    workspaceId: string;
+    taskId?: string;
+    contextItemId?: string;
+  };
+}
+
+export interface ListContextItemsRequest {
+  workspaceId?: string;
+  taskId?: string;
+  type?: ContextItemType;
+}
+
+export interface CreateContextItemRequest {
+  workspaceId: string;
+  type: ContextItemType;
+  sourceId?: string;
+  summary: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface ListInboxItemsRequest {
+  workspaceId?: string;
+  recipientUserId?: string;
+  status?: InboxItemStatus;
+}
+
+export interface UpdateInboxItemStatusRequest {
+  id: string;
+  status: InboxItemStatus;
+}
+
+export interface SyncStatus {
+  workspaceId?: string;
+  pending: number;
+  syncing: number;
+  synced: number;
+  failed: number;
+  lastSyncedAt?: string;
+}
+
+export interface SyncResult {
+  workspaceId?: string;
+  processed: number;
+  pending: number;
+  failed: number;
+}
+
 export interface FileNode {
   id: string;
   path: string;
@@ -57,8 +211,15 @@ export interface FileNode {
 export interface SplitspaceSnapshot {
   workspaces: Workspace[];
   activeWorkspaceId: string;
+  workspaceMembers?: WorkspaceMember[];
   engineProfiles: EngineProfile[];
+  runtimeProfiles?: RuntimeProfile[];
   sessions: Session[];
+  tasks?: Task[];
+  taskRuns?: TaskRun[];
+  contextItems?: ContextItem[];
+  inboxItems?: InboxItem[];
+  syncOutboxItems?: SyncOutboxItem[];
   fileNodes: FileNode[];
   documentPreview: string;
 }
@@ -131,6 +292,12 @@ export interface OpenMarkdownDocumentResult {
   markdown?: string;
 }
 
+export interface ReadMarkdownDocumentRequest {
+  path: string;
+}
+
+export type ReadMarkdownDocumentResult = Omit<OpenMarkdownDocumentResult, 'canceled'>;
+
 export interface PersistedSessionState {
   version: 1;
   sessions: unknown[];
@@ -139,6 +306,42 @@ export interface PersistedSessionState {
 }
 
 export interface SplitspaceApi {
+  workspaces: {
+    getSnapshot: () => Promise<SplitspaceSnapshot>;
+  };
+  sessions: {
+    getState: () => Promise<PersistedSessionState | null>;
+    saveState: (state: PersistedSessionState) => Promise<void>;
+  };
+  runtimes: {
+    sendClaudeMessage: (request: ClaudeSendRequest) => Promise<ClaudeSendResponse>;
+    onClaudeStream: (handler: (event: ClaudeStreamEvent) => void) => () => void;
+  };
+  terminal: {
+    open: (request: TerminalOpenRequest) => Promise<void>;
+    write: (request: TerminalWriteRequest) => Promise<void>;
+    resize: (request: TerminalResizeRequest) => Promise<void>;
+    close: (request: TerminalCloseRequest) => Promise<void>;
+    onOutput: (handler: (event: TerminalOutputEvent) => void) => () => void;
+  };
+  documents: {
+    openMarkdown: () => Promise<OpenMarkdownDocumentResult>;
+    readMarkdown: (request: ReadMarkdownDocumentRequest) => Promise<ReadMarkdownDocumentResult>;
+  };
+  context: {
+    listItems: (request?: ListContextItemsRequest) => Promise<ContextItem[]>;
+    getItem: (id: string) => Promise<ContextItem | null>;
+    createItem: (request: CreateContextItemRequest) => Promise<ContextItem>;
+  };
+  inbox: {
+    listItems: (request?: ListInboxItemsRequest) => Promise<InboxItem[]>;
+    updateStatus: (request: UpdateInboxItemStatusRequest) => Promise<InboxItem | null>;
+  };
+  sync: {
+    getStatus: (workspaceId?: string) => Promise<SyncStatus>;
+    pushPending: (workspaceId?: string) => Promise<SyncResult>;
+    pullUpdates: (workspaceId?: string) => Promise<SyncResult>;
+  };
   getSnapshot: () => Promise<SplitspaceSnapshot>;
   getSessionState: () => Promise<PersistedSessionState | null>;
   saveSessionState: (state: PersistedSessionState) => Promise<void>;
@@ -150,6 +353,7 @@ export interface SplitspaceApi {
   terminalClose: (request: TerminalCloseRequest) => Promise<void>;
   onTerminalOutput: (handler: (event: TerminalOutputEvent) => void) => () => void;
   openMarkdownDocument: () => Promise<OpenMarkdownDocumentResult>;
+  readMarkdownDocument: (request: ReadMarkdownDocumentRequest) => Promise<ReadMarkdownDocumentResult>;
 }
 
 declare global {
