@@ -5,10 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
   ClaudeSendRequest,
+  CreateTaskRequest,
   CreateContextItemRequest,
+  CreateTaskRunRequest,
   CreateWorkspaceFromDirectoryResult,
   ListContextItemsRequest,
   ListInboxItemsRequest,
+  ListTaskRunsRequest,
+  ListTasksRequest,
   OpenMarkdownDocumentResult,
   PersistedSessionState,
   ReadMarkdownDocumentRequest,
@@ -16,6 +20,8 @@ import type {
   TerminalOpenRequest,
   TerminalResizeRequest,
   TerminalWriteRequest,
+  UpdateTaskRequest,
+  UpdateTaskRunRequest,
   UpdateInboxItemStatusRequest,
   UpdateWorkspaceSettingsRequest
 } from '../shared/domain.js';
@@ -26,6 +32,8 @@ import { InboxService } from './services/inbox-service.js';
 import { MarkdownDocumentService } from './services/markdown-document-service.js';
 import { SessionStateService } from './services/session-state-service.js';
 import { SyncService } from './services/sync-service.js';
+import { TaskRunService } from './services/task-run-service.js';
+import { TaskService } from './services/task-service.js';
 import { TerminalService } from './services/terminal-service.js';
 import { WorkspaceService } from './services/workspace-service.js';
 
@@ -120,6 +128,8 @@ function registerIpcHandlers() {
   const contextService = new ContextService(snapshot.contextItems);
   const inboxService = new InboxService(snapshot.inboxItems);
   const syncService = new SyncService(snapshot.syncOutboxItems);
+  const taskService = new TaskService(snapshot.tasks, app.getPath('userData'));
+  const taskRunService = new TaskRunService(snapshot.taskRuns, app.getPath('userData'));
   terminalService = new TerminalService(workspaceService);
 
   const getSnapshot = () => ({
@@ -128,7 +138,9 @@ function registerIpcHandlers() {
     workspaces: workspaceService.list().map((workspace) => ({
       ...workspace,
       displayPath: workspaceService.resolveWorkspaceDisplayPath(workspace.id)
-    }))
+    })),
+    tasks: taskService.list(),
+    taskRuns: taskRunService.list()
   });
   ipcMain.handle('splitspace:getSnapshot', getSnapshot);
   ipcMain.handle('splitspace:workspaces:getSnapshot', getSnapshot);
@@ -137,6 +149,12 @@ function registerIpcHandlers() {
     return getSnapshot();
   });
   ipcMain.handle('splitspace:workspaces:updateSettings', (_, request: UpdateWorkspaceSettingsRequest) => workspaceService.updateSettings(request));
+  ipcMain.handle('splitspace:workspaces:delete', (_, workspaceId: string) => {
+    workspaceService.deleteWorkspace(workspaceId);
+    const deletedTaskIds = taskService.deleteByWorkspace(workspaceId);
+    taskRunService.deleteByTaskIds(deletedTaskIds);
+    return getSnapshot();
+  });
   ipcMain.handle('splitspace:workspaces:createFromDirectory', async (): Promise<CreateWorkspaceFromDirectoryResult> => {
     const result = await dialog.showOpenDialog({
       title: '创建 Workspace',
@@ -159,6 +177,15 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:sessions:save', saveSessionState);
   ipcMain.handle('splitspace:sessions:getState', getSessionState);
   ipcMain.handle('splitspace:sessions:saveState', saveSessionState);
+
+  ipcMain.handle('splitspace:tasks:list', (_, request?: ListTasksRequest) => taskService.list(request));
+  ipcMain.handle('splitspace:tasks:get', (_, id: string) => taskService.get(id));
+  ipcMain.handle('splitspace:tasks:create', (_, request: CreateTaskRequest) => taskService.create(request));
+  ipcMain.handle('splitspace:tasks:update', (_, request: UpdateTaskRequest) => taskService.update(request));
+  ipcMain.handle('splitspace:taskRuns:list', (_, request?: ListTaskRunsRequest) => taskRunService.list(request));
+  ipcMain.handle('splitspace:taskRuns:get', (_, id: string) => taskRunService.get(id));
+  ipcMain.handle('splitspace:taskRuns:create', (_, request: CreateTaskRunRequest) => taskRunService.create(request));
+  ipcMain.handle('splitspace:taskRuns:update', (_, request: UpdateTaskRunRequest) => taskRunService.update(request));
 
   const openMarkdownDocument = async (): Promise<OpenMarkdownDocumentResult> => {
     const activeWorkspaceId = workspaceService.getActiveWorkspaceId();
@@ -200,12 +227,45 @@ function registerIpcHandlers() {
 
   const sendClaudeMessage = (event: Electron.IpcMainInvokeEvent, request: ClaudeSendRequest) => {
     const runId = request.runId || randomUUID();
+    const task = request.taskId ? taskService.get(request.taskId) : null;
+    const taskRun = task
+      ? request.taskRunId
+        ? taskRunService.update({ id: request.taskRunId, status: 'running' }) ?? taskRunService.create({ taskId: task.id, runtimeProfileId: task.runtimeProfileId })
+        : taskRunService.create({ taskId: task.id, runtimeProfileId: task.runtimeProfileId })
+      : null;
+
+    if (task) {
+      taskService.update({ id: task.id, status: 'running', title: request.sessionTitle, goal: request.prompt });
+    }
+
     claudeRuntimeService.runTurn(runId, request, (streamEvent) => {
-      event.sender.send('splitspace:claude:stream', streamEvent);
-      event.sender.send('splitspace:runtimes:claudeStream', streamEvent);
+      const enrichedEvent = taskRun ? { ...streamEvent, taskRunId: taskRun.id } : streamEvent;
+
+      if (taskRun && streamEvent.type === 'chunk' && streamEvent.text) {
+        taskRunService.appendOutput(taskRun.id, streamEvent.text);
+      }
+
+      if (task && taskRun && streamEvent.type === 'done') {
+        taskRunService.update({ id: taskRun.id, status: 'success', endedAt: new Date().toISOString(), exitCode: streamEvent.exitCode ?? 0 });
+        taskService.update({ id: task.id, status: 'completed' });
+      }
+
+      if (task && taskRun && streamEvent.type === 'error') {
+        taskRunService.update({
+          id: taskRun.id,
+          status: 'failed',
+          endedAt: new Date().toISOString(),
+          exitCode: streamEvent.exitCode,
+          error: streamEvent.error ?? 'Runtime execution failed.'
+        });
+        taskService.update({ id: task.id, status: 'failed' });
+      }
+
+      event.sender.send('splitspace:claude:stream', enrichedEvent);
+      event.sender.send('splitspace:runtimes:claudeStream', enrichedEvent);
     });
 
-    return { runId };
+    return { runId, taskRunId: taskRun?.id };
   };
   ipcMain.handle('splitspace:claude:send', sendClaudeMessage);
   ipcMain.handle('splitspace:runtimes:sendClaudeMessage', sendClaudeMessage);
