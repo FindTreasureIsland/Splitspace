@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   ClaudeSendRequest,
   CreateContextItemRequest,
+  CreateWorkspaceFromDirectoryResult,
   ListContextItemsRequest,
   ListInboxItemsRequest,
   OpenMarkdownDocumentResult,
@@ -15,7 +16,8 @@ import type {
   TerminalOpenRequest,
   TerminalResizeRequest,
   TerminalWriteRequest,
-  UpdateInboxItemStatusRequest
+  UpdateInboxItemStatusRequest,
+  UpdateWorkspaceSettingsRequest
 } from '../shared/domain.js';
 import { snapshot } from './fixture.js';
 import { ClaudeRuntimeService } from './services/claude-runtime-service.js';
@@ -111,7 +113,7 @@ function createWindow() {
 }
 
 function registerIpcHandlers() {
-  const workspaceService = new WorkspaceService(snapshot.workspaces);
+  const workspaceService = new WorkspaceService(snapshot.workspaces, app.getPath('userData'), snapshot.activeWorkspaceId);
   const sessionStateService = new SessionStateService(app.getPath('userData'));
   const markdownDocumentService = new MarkdownDocumentService();
   const claudeRuntimeService = new ClaudeRuntimeService();
@@ -122,13 +124,32 @@ function registerIpcHandlers() {
 
   const getSnapshot = () => ({
     ...snapshot,
-    workspaces: snapshot.workspaces.map((workspace) => ({
+    activeWorkspaceId: workspaceService.getActiveWorkspaceId(),
+    workspaces: workspaceService.list().map((workspace) => ({
       ...workspace,
       displayPath: workspaceService.resolveWorkspaceDisplayPath(workspace.id)
     }))
   });
   ipcMain.handle('splitspace:getSnapshot', getSnapshot);
   ipcMain.handle('splitspace:workspaces:getSnapshot', getSnapshot);
+  ipcMain.handle('splitspace:workspaces:setActive', (_, workspaceId: string) => {
+    workspaceService.setActiveWorkspace(workspaceId);
+    return getSnapshot();
+  });
+  ipcMain.handle('splitspace:workspaces:updateSettings', (_, request: UpdateWorkspaceSettingsRequest) => workspaceService.updateSettings(request));
+  ipcMain.handle('splitspace:workspaces:createFromDirectory', async (): Promise<CreateWorkspaceFromDirectoryResult> => {
+    const result = await dialog.showOpenDialog({
+      title: '创建 Workspace',
+      properties: ['openDirectory']
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true };
+    }
+
+    const workspace = workspaceService.createFromDirectory(result.filePaths[0]);
+    return { canceled: false, workspace, snapshot: getSnapshot() };
+  });
 
   const getSessionState = () => sessionStateService.read();
   const saveSessionState = (_: Electron.IpcMainInvokeEvent, state: PersistedSessionState) => {
@@ -140,8 +161,10 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:sessions:saveState', saveSessionState);
 
   const openMarkdownDocument = async (): Promise<OpenMarkdownDocumentResult> => {
+    const activeWorkspaceId = workspaceService.getActiveWorkspaceId();
     const result = await dialog.showOpenDialog({
       title: '打开 Markdown 文档',
+      defaultPath: activeWorkspaceId ? workspaceService.resolveWorkspacePath(activeWorkspaceId) : undefined,
       properties: ['openFile'],
       filters: [
         { name: 'Markdown', extensions: ['md', 'markdown', 'mdown'] },
@@ -153,10 +176,11 @@ function registerIpcHandlers() {
       return { canceled: true };
     }
 
-    return { canceled: false, ...markdownDocumentService.read(result.filePaths[0]) };
+    const documentPath = workspaceService.resolveDocumentPath(activeWorkspaceId, result.filePaths[0]);
+    return { canceled: false, ...markdownDocumentService.read(documentPath) };
   };
   const readMarkdownDocument = (_: Electron.IpcMainInvokeEvent, request: ReadMarkdownDocumentRequest) => {
-    return markdownDocumentService.read(request.path);
+    return markdownDocumentService.read(workspaceService.resolveDocumentPath(request.workspaceId, request.path));
   };
   ipcMain.handle('splitspace:markdown:open', openMarkdownDocument);
   ipcMain.handle('splitspace:markdown:read', readMarkdownDocument);

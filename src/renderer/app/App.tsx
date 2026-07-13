@@ -1,4 +1,4 @@
-import { FormEvent, Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize from 'rehype-sanitize';
@@ -11,24 +11,17 @@ import {
   ChevronDown,
   ChevronUp,
   Circle,
-  Copy,
-  Edit3,
-  Eye,
-  ExternalLink,
   FileCode2,
-  FileText,
   Folder,
   FolderOpen,
-  FolderPlus,
   Inbox as InboxIcon,
   ListChecks,
-  ListTree,
   Maximize2,
-  MessageCircle,
   MessageSquare,
   MessageSquarePlus,
   Minimize2,
   Paperclip,
+  Pencil,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -47,6 +40,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import type { ClaudeChatMessage, EngineProfile, FileNode, InboxItem, PersistedSessionState, Session, SplitspaceSnapshot, Workspace } from '../../shared/domain';
+import { DocumentTabs, DocumentWorkspace, type DocumentAnnotation as PreviewAnnotation, type DocumentAnnotationDraft as PreviewAnnotationDraft, type DocumentTab as PreviewTab } from './document-workspace';
 
 const fallbackSnapshot: SplitspaceSnapshot = {
   activeWorkspaceId: 'workspace-splitspace',
@@ -72,6 +66,7 @@ type UiMessage = {
 
 type UiSession = {
   id: string;
+  workspaceId: string;
   projectLabel?: string;
   kind?: 'task' | 'inbox';
   engineProfileId?: string;
@@ -82,6 +77,16 @@ type UiSession = {
   claudeSessionId?: string;
   messages: UiMessage[];
 };
+
+const defaultWorkspaceIdByLabel: Record<string, string> = {
+  工作: 'workspace-work',
+  幻灯片: 'workspace-slides',
+  Splitspace: 'workspace-splitspace'
+};
+
+function resolveWorkspaceIdFromLabel(label?: string) {
+  return label ? defaultWorkspaceIdByLabel[label] ?? 'workspace-splitspace' : 'workspace-splitspace';
+}
 
 type SlashItem = {
   id: string;
@@ -97,35 +102,6 @@ type SlashMatch = {
   end: number;
   query: string;
 };
-
-type PreviewTab = {
-  id: string;
-  title: string;
-  path: string;
-  badge: string;
-  description: string;
-  markdown: string;
-  kind?: 'directory' | 'markdown';
-  directoryPath?: string;
-  selectedPath?: string;
-  selectedType?: 'file' | 'directory';
-  isEmpty?: boolean;
-};
-
-type PreviewAnnotation = {
-  id: string;
-  tabId: string;
-  lineRange: { startLine: number; endLine: number };
-  body: string;
-  createdAt: string;
-};
-
-type PreviewAnnotationDraft = {
-  tabId: string;
-  annotationId?: string;
-  lineRange: { startLine: number; endLine: number };
-  body: string;
-} | null;
 
 type RightPanelMode = 'preview' | 'terminal';
 
@@ -154,13 +130,6 @@ type XtermModules = {
 };
 
 let xtermModulesPromise: Promise<XtermModules> | null = null;
-
-const MarkdownPreview = lazy(async () => {
-  const module = await import('@uiw/react-md-editor/nohighlight');
-  return {
-    default: ({ source }: { source: string }) => <module.default.Markdown source={source} />
-  };
-});
 
 function loadXtermModules() {
   if (!xtermModulesPromise) {
@@ -202,6 +171,13 @@ function createProjectFilesTab(workspace?: Workspace, fileNodes: FileNode[] = fa
     selectedPath: directoryPath,
     selectedType: selectedNode?.type
   };
+}
+
+function resolveProjectFileNode(fileNodes: FileNode[], path: string) {
+  if (!path) {
+    return null;
+  }
+  return fileNodes.find((fileNode) => fileNode.path === path) ?? null;
 }
 
 const slashItems: SlashItem[] = [
@@ -553,6 +529,10 @@ export function App() {
   const activePreviewTab = openPreviewTabs.find((tab) => tab.id === activePreviewTabId) ?? openPreviewTabs[0];
 
   const openSession = (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (session?.workspaceId && session.workspaceId !== snapshot.activeWorkspaceId) {
+      void selectWorkspace(session.workspaceId);
+    }
     setActiveSessionId(sessionId);
     setOpenSessionTabIds((current) => (current.includes(sessionId) ? current : [...current, sessionId]));
   };
@@ -633,7 +613,7 @@ export function App() {
     if (!window.splitspace) {
       return;
     }
-    const result = await window.splitspace.readMarkdownDocument({ path: resolveWorkspaceDocumentPath(activeWorkspace, documentPath) });
+    const result = await window.splitspace.readMarkdownDocument({ workspaceId: activeWorkspace?.id, path: documentPath });
     openMarkdownResult(result);
   };
 
@@ -724,21 +704,67 @@ export function App() {
     window.addEventListener('mouseup', handleMouseUp);
   };
 
-  const createTask = (projectLabel = 'Splitspace') => {
+  const createTask = (workspaceId = activeWorkspace?.id ?? 'workspace-splitspace') => {
+    const targetWorkspace = snapshot.workspaces.find((workspace) => workspace.id === workspaceId) ?? activeWorkspace;
     const newSession: UiSession = {
       id: `session-${Date.now()}`,
-      projectLabel,
+      workspaceId: workspaceId,
+      projectLabel: targetWorkspace?.name ?? 'Splitspace',
       title: `新任务 ${sessions.length + 1}`,
       updatedAt: '刚刚',
       status: 'idle',
-      engineProfileId: activeSession?.engineProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex',
+      engineProfileId: targetWorkspace?.settings?.defaultRuntimeProfileId ?? activeSession?.engineProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex',
       isNewTask: true,
       messages: []
     };
+    if (workspaceId !== snapshot.activeWorkspaceId) {
+      void selectWorkspace(workspaceId);
+    }
     setSessions((current) => [newSession, ...current]);
     setActiveSessionId(newSession.id);
     setOpenSessionTabIds((current) => [...current, newSession.id]);
     setDraft('');
+  };
+
+  const createWorkspace = async () => {
+    if (!window.splitspace?.workspaces?.createFromDirectory) {
+      return;
+    }
+
+    const result = await window.splitspace.workspaces.createFromDirectory();
+    if (result.canceled || !result.snapshot) {
+      return;
+    }
+
+    setSnapshot(result.snapshot);
+    setInboxItems(result.snapshot.inboxItems ?? []);
+    setProjectDirectoryPath('');
+  };
+
+  const selectWorkspace = async (workspaceId: string) => {
+    if (!window.splitspace?.workspaces?.setActive || workspaceId === snapshot.activeWorkspaceId) {
+      return;
+    }
+
+    const nextSnapshot = await window.splitspace.workspaces.setActive(workspaceId);
+    setSnapshot(nextSnapshot);
+    setInboxItems(nextSnapshot.inboxItems ?? []);
+    setProjectDirectoryPath('');
+  };
+
+  const renameWorkspace = async (workspaceId: string, name: string) => {
+    if (!window.splitspace?.workspaces?.updateSettings) {
+      return;
+    }
+
+    const workspace = await window.splitspace.workspaces.updateSettings({ workspaceId, name });
+    if (!workspace) {
+      return;
+    }
+
+    const nextSnapshot = await window.splitspace.workspaces.getSnapshot();
+    setSnapshot(nextSnapshot);
+    setSessions((current) => current.map((session) => (session.workspaceId === workspaceId ? { ...session, projectLabel: workspace.name } : session)));
   };
 
   const openInboxSession = () => {
@@ -888,6 +914,8 @@ export function App() {
       {!isLeftSidebarCollapsed && (
         <LeftNavigation
           activeWorkspace={activeWorkspace}
+          workspaces={snapshot.workspaces}
+          activeWorkspaceId={snapshot.activeWorkspaceId}
           sessions={filteredSessions}
           activeSessionId={activeSession?.id ?? ''}
           searchOpen={searchOpen}
@@ -897,6 +925,9 @@ export function App() {
           onCreateTask={createTask}
           onOpenInboxSession={openInboxSession}
           onToggleSearch={() => setSearchOpen((open) => !open)}
+          onCreateWorkspace={createWorkspace}
+          onSelectWorkspace={selectWorkspace}
+          onRenameWorkspace={renameWorkspace}
           onSelectSession={openSession}
           onDeleteSession={deleteSession}
         />
@@ -919,7 +950,7 @@ export function App() {
       )}
       {!isRightSidebarCollapsed && rightPanelMode === 'terminal' && <TerminalSidebar activeWorkspace={activeWorkspace} />}
       {!isRightSidebarCollapsed && rightPanelMode === 'preview' && activePreviewTab && (
-        <RulePreview
+        <DocumentWorkspace
           tab={activePreviewTab}
           workspace={activeWorkspace}
           fileNodes={snapshot.fileNodes}
@@ -942,7 +973,8 @@ export function App() {
 function mapSessions(sourceSessions: Session[]): UiSession[] {
   return sourceSessions.map((session) => ({
     id: session.id,
-    projectLabel: 'Splitspace',
+    workspaceId: session.workspaceId,
+    projectLabel: undefined,
     engineProfileId: session.engineProfileId,
     title: session.title,
     updatedAt: session.updatedAt,
@@ -1072,6 +1104,7 @@ function normalizePersistedSessionState(parsed: Partial<PersistedSessionState> |
   }
   const sessions = parsed.sessions.filter(isPersistedUiSession).map((session) => ({
     ...session,
+    workspaceId: session.workspaceId ?? resolveWorkspaceIdFromLabel(session.projectLabel),
     projectLabel: session.projectLabel ?? 'Splitspace',
     engineProfileId: session.engineProfileId ?? 'engine-codex',
     status: session.status === 'running' ? 'idle' : session.status,
@@ -1240,6 +1273,21 @@ function createTaskTitleFromPrompt(prompt: string) {
   return fallback.length > 28 ? `${fallback.slice(0, 28)}…` : fallback;
 }
 
+function formatSessionUpdatedAt(value: string) {
+  const normalized = value.trim();
+  const lower = normalized.toLowerCase();
+  if (lower === 'now' || normalized === '刚刚') {
+    return '刚刚';
+  }
+  if (lower === 'today') {
+    return '今天';
+  }
+  if (lower === 'yesterday') {
+    return '昨天';
+  }
+  return normalized.replace(/^jun\s+/i, '6/').replace(/^jul\s+/i, '7/');
+}
+
 function getSessionProviderIcon(session: UiSession, engineProfiles: EngineProfile[]) {
   const profile = engineProfiles.find((engineProfile) => engineProfile.id === session.engineProfileId);
   return {
@@ -1294,6 +1342,7 @@ function createInboxPushMessages(items: InboxItem[]): UiMessage[] {
 function createInboxSession(items: InboxItem[]): UiSession {
   return {
     id: inboxSessionId,
+    workspaceId: items[0]?.workspaceId ?? 'workspace-splitspace',
     projectLabel: 'Splitspace',
     kind: 'inbox',
     engineProfileId: 'server-pi-agent',
@@ -1408,38 +1457,12 @@ function TitleBar({
       </nav>
       <div className="preview-topbar-region">
         {!isRightSidebarCollapsed && rightPanelMode === 'preview' && (
-          <nav className="document-tab-strip" aria-label="Preview tabs">
-            {previewTabs.map((tab) => (
-              <button
-                className={`document-tab ${tab.id === activePreviewTabId ? 'active' : ''}`}
-                key={tab.id}
-                type="button"
-                onClick={() => onSelectPreviewTab(tab.id)}
-              >
-                <FileText size={13} />
-                <span>{tab.title}</span>
-                <span
-                  className="tab-close"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Close ${tab.title}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onClosePreviewTab(tab.id);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      onClosePreviewTab(tab.id);
-                    }
-                  }}
-                >
-                  <X size={11} />
-                </span>
-              </button>
-            ))}
-          </nav>
+          <DocumentTabs
+            tabs={previewTabs}
+            activeTabId={activePreviewTabId}
+            onSelectTab={onSelectPreviewTab}
+            onCloseTab={onClosePreviewTab}
+          />
         )}
         {!isRightSidebarCollapsed && rightPanelMode === 'terminal' && (
           <nav className="terminal-tab-strip" aria-label="Terminal tabs">
@@ -1494,6 +1517,8 @@ function TitleBar({
 
 function LeftNavigation({
   activeWorkspace,
+  workspaces,
+  activeWorkspaceId,
   sessions,
   activeSessionId,
   searchOpen,
@@ -1503,43 +1528,49 @@ function LeftNavigation({
   onCreateTask,
   onOpenInboxSession,
   onToggleSearch,
+  onCreateWorkspace,
+  onSelectWorkspace,
+  onRenameWorkspace,
   onSelectSession,
   onDeleteSession
 }: {
   activeWorkspace?: Workspace;
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
   sessions: UiSession[];
   activeSessionId: string;
   searchOpen: boolean;
   unreadInboxCount: number;
   query: string;
   onQueryChange: (query: string) => void;
-  onCreateTask: (projectLabel?: string) => void;
+  onCreateTask: (workspaceId?: string) => void;
   onOpenInboxSession: () => void;
   onToggleSearch: () => void;
+  onCreateWorkspace: () => void;
+  onSelectWorkspace: (workspaceId: string) => void;
+  onRenameWorkspace: (workspaceId: string, name: string) => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
 }) {
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set(['Splitspace']));
-  const projectRows = [
-    { kind: 'project', label: '工作' },
-    { kind: 'project', label: '幻灯片' },
-    { kind: 'project', label: 'Splitspace' }
-  ];
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(() => new Set(['workspace-splitspace']));
+  const [editingWorkspaceId, setEditingWorkspaceId] = useState<string>('');
+  const [workspaceNameDraft, setWorkspaceNameDraft] = useState('');
 
-  const toggleProject = (label: string) => {
-    setExpandedProjects((current) => {
+  const toggleWorkspace = (workspaceId: string) => {
+    onSelectWorkspace(workspaceId);
+    setExpandedWorkspaces((current) => {
       const next = new Set(current);
-      if (next.has(label)) {
-        next.delete(label);
+      if (next.has(workspaceId)) {
+        next.delete(workspaceId);
       } else {
-        next.add(label);
+        next.add(workspaceId);
       }
       return next;
     });
   };
 
-  const sessionsByProject = (projectLabel: string) => sessions.filter((session) => (session.projectLabel ?? 'Splitspace') === projectLabel);
-  const activeSessionProjectLabel = sessions.find((session) => session.id === activeSessionId)?.projectLabel ?? 'Splitspace';
+  const sessionsByWorkspace = (workspaceId: string) => sessions.filter((session) => session.workspaceId === workspaceId);
+  const activeSessionWorkspaceId = sessions.find((session) => session.id === activeSessionId)?.workspaceId ?? activeWorkspaceId;
 
   const confirmDeleteSession = (session: UiSession) => {
     if (window.confirm(`删除任务会话「${session.title}」？`)) {
@@ -1547,41 +1578,58 @@ function LeftNavigation({
     }
   };
 
-  useEffect(() => {
-    if (!activeSessionProjectLabel) {
+  const startEditingWorkspace = (workspace: Workspace) => {
+    setEditingWorkspaceId(workspace.id);
+    setWorkspaceNameDraft(workspace.name);
+  };
+
+  const cancelEditingWorkspace = () => {
+    setEditingWorkspaceId('');
+    setWorkspaceNameDraft('');
+  };
+
+  const submitWorkspaceName = (workspace: Workspace) => {
+    const name = workspaceNameDraft.trim();
+    if (!name || name === workspace.name) {
+      cancelEditingWorkspace();
       return;
     }
-    setExpandedProjects((current) => {
-      if (current.has(activeSessionProjectLabel)) {
+    onRenameWorkspace(workspace.id, name);
+    cancelEditingWorkspace();
+  };
+
+  useEffect(() => {
+    if (!activeSessionWorkspaceId) {
+      return;
+    }
+    setExpandedWorkspaces((current) => {
+      if (current.has(activeSessionWorkspaceId)) {
         return current;
       }
       const next = new Set(current);
-      next.add(activeSessionProjectLabel);
+      next.add(activeSessionWorkspaceId);
       return next;
     });
-  }, [activeSessionProjectLabel]);
+  }, [activeSessionWorkspaceId]);
 
   useEffect(() => {
     if (!searchOpen || !query.trim()) {
       return;
     }
 
-    const matchedProjectLabels = projectRows
-      .map((row) => row.label)
-      .filter((label) => sessionsByProject(label).length > 0);
-
-    if (matchedProjectLabels.length === 0) {
+    const matchedWorkspaceIds = workspaces.map((workspace) => workspace.id).filter((workspaceId) => sessionsByWorkspace(workspaceId).length > 0);
+    if (matchedWorkspaceIds.length === 0) {
       return;
     }
 
-    setExpandedProjects((current) => {
+    setExpandedWorkspaces((current) => {
       const next = new Set(current);
-      for (const label of matchedProjectLabels) {
-        next.add(label);
+      for (const workspaceId of matchedWorkspaceIds) {
+        next.add(workspaceId);
       }
       return next;
     });
-  }, [query, searchOpen, sessions]);
+  }, [query, searchOpen, sessions, workspaces]);
 
   return (
     <aside className="left-nav">
@@ -1590,7 +1638,7 @@ function LeftNavigation({
         <span>Splitspace</span>
       </div>
       <div className="primary-actions">
-        <button className="nav-action" onClick={() => onCreateTask('Splitspace')}>
+        <button className="nav-action" onClick={() => onCreateTask(activeWorkspaceId)}>
           <MessageSquarePlus size={15} />
           <span>新建任务</span>
         </button>
@@ -1620,29 +1668,59 @@ function LeftNavigation({
         <div className="section-title-row">
           <strong>我的空间</strong>
           <span />
-          <button aria-label="Add project"><Plus size={14} /></button>
+          <button aria-label="Add workspace" title="创建 Workspace" type="button" onClick={onCreateWorkspace}><Plus size={14} /></button>
         </div>
         <div className="project-tree">
-          {projectRows.map((row) => {
-            const expanded = expandedProjects.has(row.label);
+          {workspaces.map((workspace) => {
+            const expanded = expandedWorkspaces.has(workspace.id);
+            const workspaceSessions = sessionsByWorkspace(workspace.id);
             return (
-              <div className="project-group" key={row.label}>
+              <div className="project-group" key={workspace.id}>
                 <div className="tree-row project">
-                  <button className="project-toggle" type="button" onClick={() => toggleProject(row.label)}>
-                    {expanded ? <FolderOpen size={14} /> : <Folder size={14} />}
-                    <span>{row.label}</span>
-                  </button>
-                  <div className="project-row-actions" aria-label={`${row.label} actions`}>
-                    <button type="button" aria-label={`Add folder to ${row.label}`} title="增加子目录">
-                      <FolderPlus size={13} />
+                  {editingWorkspaceId === workspace.id ? (
+                    <form
+                      className="workspace-name-editor"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        submitWorkspaceName(workspace);
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={workspaceNameDraft}
+                        onBlur={() => submitWorkspaceName(workspace)}
+                        onChange={(event) => setWorkspaceNameDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            cancelEditingWorkspace();
+                          }
+                        }}
+                      />
+                    </form>
+                  ) : (
+                    <button
+                      className="project-toggle"
+                      type="button"
+                      title={`${workspace.rootPath}\n双击名称可重命名空间`}
+                      onClick={() => toggleWorkspace(workspace.id)}
+                      onDoubleClick={() => startEditingWorkspace(workspace)}
+                    >
+                      {expanded ? <FolderOpen size={14} /> : <Folder size={14} />}
+                      <span>{workspace.name}</span>
                     </button>
-                    <button type="button" aria-label={`Add task to ${row.label}`} title="增加任务" onClick={() => onCreateTask(row.label)}>
+                  )}
+                  <div className="project-row-actions" aria-label={`${workspace.name} actions`}>
+                    <button type="button" aria-label={`Rename ${workspace.name}`} title="重命名空间" onClick={() => startEditingWorkspace(workspace)}>
+                      <Pencil size={13} />
+                    </button>
+                    <button type="button" aria-label={`Add task to ${workspace.name}`} title="增加任务" onClick={() => onCreateTask(workspace.id)}>
                       <MessageSquarePlus size={13} />
                     </button>
                   </div>
                 </div>
                 {expanded &&
-                  sessionsByProject(row.label).map((session) => (
+                  workspaceSessions.map((session) => (
                     <div
                       className={`sidebar-session-row ${session.id === activeSessionId ? 'active' : ''}`}
                       key={session.id}
@@ -1654,7 +1732,7 @@ function LeftNavigation({
                       <button className="tree-row session" type="button" onClick={() => onSelectSession(session.id)}>
                         <img className="provider-icon" src={claudeLogo} alt="Claude Code" />
                         <span>{session.title}</span>
-                        <time>{session.updatedAt}</time>
+                        <time>{formatSessionUpdatedAt(session.updatedAt)}</time>
                       </button>
                       <button className="session-delete-button" type="button" aria-label={`删除 ${session.title}`} onClick={() => confirmDeleteSession(session)}>
                         <X size={12} />
@@ -1670,7 +1748,7 @@ function LeftNavigation({
       <div className="nav-footer">
         <Settings size={14} />
         <span>设置</span>
-        <b>{activeWorkspace?.sessionCount ?? sessions.length}</b>
+        <b>{sessionsByWorkspace(activeWorkspaceId).length}</b>
       </div>
     </aside>
   );
@@ -2080,171 +2158,6 @@ function PopoverPill({ icon: Icon, label, strong = false }: { icon: typeof Bot; 
   );
 }
 
-function RulePreview({
-  tab,
-  workspace,
-  fileNodes,
-  annotations,
-  annotationDraft,
-  onStartAnnotation,
-  onDraftChange,
-  onCancelDraft,
-  onConfirmDraft,
-  onRemoveAnnotation,
-  onOpenDirectory,
-  onOpenFile,
-  onSelectFileNode
-}: {
-  tab: PreviewTab;
-  workspace?: Workspace;
-  fileNodes: FileNode[];
-  annotations: PreviewAnnotation[];
-  annotationDraft: PreviewAnnotationDraft;
-  onStartAnnotation: (tabId: string, lineRange: { startLine: number; endLine: number }) => void;
-  onDraftChange: (body: string) => void;
-  onCancelDraft: () => void;
-  onConfirmDraft: () => void;
-  onRemoveAnnotation: (annotationId: string) => void;
-  onOpenDirectory: (directoryPath: string) => void;
-  onOpenFile: (filePath: string) => void;
-  onSelectFileNode: (path: string, type: 'file' | 'directory') => void;
-}) {
-  const isDirectoryTab = tab.kind === 'directory';
-  const [mode, setMode] = useState<'preview' | 'edit'>(tab.isEmpty ? 'edit' : 'preview');
-  const [showOutline, setShowOutline] = useState(false);
-  const [showDirectoryPopover, setShowDirectoryPopover] = useState(false);
-  const [isWrapEnabled, setIsWrapEnabled] = useState(true);
-  const [markdownValue, setMarkdownValue] = useState(tab.markdown);
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
-
-  useEffect(() => {
-    setMarkdownValue(tab.markdown);
-    setMode(tab.isEmpty ? 'edit' : 'preview');
-    setShowOutline(false);
-    setShowDirectoryPopover(false);
-  }, [tab.id, tab.markdown, tab.isEmpty]);
-
-  const outline = useMemo(() => extractMarkdownOutline(markdownValue), [markdownValue]);
-  const markdownStats = useMemo(() => getMarkdownStats(markdownValue), [markdownValue]);
-  const breadcrumbSegments = useMemo(() => getBreadcrumbSegments(tab.path, workspace), [tab.path, workspace]);
-  const annotationCount = annotations.length;
-  const directoryTreePath = tab.directoryPath ?? tab.selectedPath ?? normalizeDocumentPath(tab.path, workspace);
-
-  const copyMarkdown = () => {
-    void navigator.clipboard?.writeText(markdownValue);
-  };
-
-  return (
-    <aside className="rule-preview">
-      <header className="markdown-window-header">
-        <div className="markdown-header-title-block">
-          <BreadcrumbPath
-            segments={breadcrumbSegments}
-            onOpenDirectory={onOpenDirectory}
-          />
-        </div>
-        <div className="markdown-header-actions">
-          <div className="directory-popover-wrap">
-            <button
-              type="button"
-              className={`markdown-header-icon-button ${showDirectoryPopover ? 'active' : ''}`}
-              onClick={() => setShowDirectoryPopover((open) => !open)}
-              aria-label="打开目录"
-              title="打开目录"
-            >
-              <FolderOpen size={14} />
-            </button>
-            {showDirectoryPopover && (
-              <div className="directory-tree-popover" role="dialog" aria-label="当前文件目录树">
-                <ProjectDirectoryPreview
-                  workspace={workspace}
-                  fileNodes={fileNodes}
-                  directoryPath={directoryTreePath}
-                  onOpenDirectory={onOpenDirectory}
-                  onOpenFile={(filePath) => {
-                    setShowDirectoryPopover(false);
-                    onOpenFile(filePath);
-                  }}
-                  onSelectFileNode={onSelectFileNode}
-                />
-              </div>
-            )}
-          </div>
-          {!isDirectoryTab && <button type="button" className="markdown-header-icon-button" aria-label="外部打开" title="外部打开">
-            <ExternalLink size={14} />
-          </button>}
-        </div>
-      </header>
-
-      {isDirectoryTab ? (
-        <ProjectDirectoryPreview
-          workspace={workspace}
-          fileNodes={fileNodes}
-          directoryPath={tab.directoryPath ?? ''}
-          onOpenDirectory={onOpenDirectory}
-          onOpenFile={onOpenFile}
-          onSelectFileNode={onSelectFileNode}
-        />
-      ) : <section className="markdown-window-body" aria-label={`${tab.title} Markdown ${mode}`}>
-        {showOutline && (
-          <FloatingMarkdownOutline outline={outline} onClose={() => setShowOutline(false)} />
-        )}
-        <div className="markdown-document-scroll">
-          {mode === 'edit' ? (
-            <textarea
-              ref={editorRef}
-              className={`markdown-editor-textarea ${isWrapEnabled ? 'wrap-enabled' : 'wrap-disabled'}`}
-              value={markdownValue}
-              wrap={isWrapEnabled ? 'soft' : 'off'}
-              onChange={(event) => setMarkdownValue(event.target.value)}
-              placeholder="点击打开按钮选择 Markdown 文档，也可以先在这里输入内容。"
-              aria-label={`${tab.title} Markdown 编辑器`}
-            />
-          ) : (
-            <ContinuousMarkdownPreview
-              tabId={tab.id}
-              markdown={markdownValue}
-              isWrapEnabled={isWrapEnabled}
-              annotations={annotations}
-              annotationDraft={annotationDraft}
-              onStartAnnotation={onStartAnnotation}
-              onDraftChange={onDraftChange}
-              onCancelDraft={onCancelDraft}
-              onConfirmDraft={onConfirmDraft}
-              onRemoveAnnotation={onRemoveAnnotation}
-            />
-          )}
-        </div>
-      </section>}
-
-      {!isDirectoryTab && <footer className="markdown-window-footer">
-        <div className="markdown-footer-stats">
-          <span>行数 {markdownStats.lines}</span>
-          <span>字数 {markdownStats.characters}</span>
-          <span>批注 {annotationCount}</span>
-        </div>
-        <div className="markdown-footer-actions">
-          <button type="button" onClick={copyMarkdown} aria-label="复制 Markdown 内容" title="复制 Markdown 内容">
-            <Copy size={14} />
-          </button>
-          <button type="button" onClick={() => setMode((current) => (current === 'preview' ? 'edit' : 'preview'))} aria-label="切换编辑预览" title="切换编辑预览">
-            {mode === 'preview' ? <Edit3 size={14} /> : <Eye size={14} />}
-          </button>
-          <button
-            type="button"
-            className={showOutline ? 'active' : ''}
-            onClick={() => setShowOutline((visible) => !visible)}
-            aria-label="显示或隐藏大纲"
-            title="显示或隐藏大纲"
-          >
-            <ListTree size={14} />
-          </button>
-        </div>
-      </footer>}
-    </aside>
-  );
-}
-
 function TerminalSidebar({ activeWorkspace }: { activeWorkspace: Workspace | undefined }) {
   const workspaceId = activeWorkspace?.id ?? 'workspace-splitspace';
   const workspacePath = activeWorkspace?.displayPath ?? activeWorkspace?.rootPath ?? './Splitspace';
@@ -2368,684 +2281,6 @@ function TerminalSidebar({ activeWorkspace }: { activeWorkspace: Workspace | und
         )}
       </section>
     </aside>
-  );
-}
-
-type MarkdownBlock = {
-  type: 'content' | 'blank';
-  startLine: number;
-  endLine: number;
-  content: string;
-};
-
-function splitMarkdownBlocks(markdown: string): MarkdownBlock[] {
-  const lines = markdown.split(/\r?\n/);
-  const blocks: MarkdownBlock[] = [];
-  let blockStart = 0;
-  let cursor = 0;
-
-  const pushContentBlock = (endExclusive: number) => {
-    if (endExclusive <= blockStart) {
-      return;
-    }
-    const content = lines.slice(blockStart, endExclusive).join('\n').trim();
-    if (!content) {
-      return;
-    }
-    blocks.push({ type: 'content', startLine: blockStart + 1, endLine: endExclusive, content });
-  };
-
-  while (cursor < lines.length) {
-    const isBlankLine = lines[cursor].trim() === '';
-    if (isBlankLine) {
-      pushContentBlock(cursor);
-      blocks.push({ type: 'blank', startLine: cursor + 1, endLine: cursor + 1, content: '' });
-      blockStart = cursor + 1;
-    }
-    cursor += 1;
-  }
-
-  pushContentBlock(lines.length);
-
-  return blocks.length > 0 ? blocks : [{ type: 'blank', startLine: 1, endLine: 1, content: '' }];
-}
-
-function formatLineRange(lineRange: { startLine: number; endLine: number }) {
-  return lineRange.startLine === lineRange.endLine ? `L${lineRange.startLine}` : `L${lineRange.startLine}-L${lineRange.endLine}`;
-}
-
-function formatLineRangeWithCount(lineRange: { startLine: number; endLine: number }) {
-  const selectedLineCount = Math.max(1, lineRange.endLine - lineRange.startLine + 1);
-  return `${formatLineRange(lineRange)} · ${selectedLineCount} 行`;
-}
-
-function getMarkdownStats(markdown: string) {
-  return {
-    lines: getMarkdownLineCount(markdown),
-    characters: markdown.replace(/\s/g, '').length
-  };
-}
-
-function getMarkdownLineCount(markdown: string) {
-  return Math.max(1, markdown.split(/\r?\n/).length);
-}
-
-function extractMarkdownOutline(markdown: string) {
-  return markdown
-    .split('\n')
-    .map((line, index) => {
-      const match = /^(#{1,6})\s+(.+)$/.exec(line.trim());
-      if (!match) {
-        return null;
-      }
-      return {
-        level: match[1].length,
-        text: match[2].replace(/[#*_`]/g, '').trim(),
-        line: index + 1
-      };
-    })
-    .filter(Boolean) as Array<{ level: number; text: string; line: number }>;
-}
-
-type BreadcrumbSegment = {
-  label: string;
-  directoryPath: string;
-  clickable: boolean;
-};
-
-function getBreadcrumbSegments(pathValue: string, workspace?: Workspace): BreadcrumbSegment[] {
-  const normalizedPath = normalizeDocumentPath(pathValue, workspace);
-  const segments = normalizedPath.split('/').map((segment) => segment.trim()).filter(Boolean);
-  const workspaceRootPath = workspace?.rootPath?.replace(/\/$/, '');
-  const workspaceRootLabel = workspaceRootPath ? `./${workspaceRootPath.split('/').filter(Boolean).pop() ?? workspace?.name ?? 'Workspace'}` : '';
-  if (segments.length === 0) {
-    return [{ label: workspaceRootLabel || workspace?.name || '当前项目', directoryPath: '', clickable: true }];
-  }
-  const relativeSegments = segments.map((segment, index) => {
-    const isLast = index === segments.length - 1;
-    const directoryPath = isLast ? segments.slice(0, index).join('/') : segments.slice(0, index + 1).join('/');
-    return {
-      label: segment,
-      directoryPath,
-      clickable: directoryPath !== '' || !isLast
-    };
-  });
-
-  return workspaceRootLabel
-    ? [{ label: workspaceRootLabel, directoryPath: '', clickable: true }, ...relativeSegments]
-    : relativeSegments;
-}
-
-function normalizeDocumentPath(pathValue: string, workspace?: Workspace) {
-  const trimmedPath = pathValue.trim().replace(/^\.\//, '');
-  if (workspace?.rootPath && trimmedPath.startsWith(workspace.rootPath)) {
-    return trimmedPath.slice(workspace.rootPath.length).replace(/^\//, '');
-  }
-  const splitspaceIndex = trimmedPath.lastIndexOf('/Splitspace/');
-  return splitspaceIndex >= 0 ? trimmedPath.slice(splitspaceIndex + '/Splitspace/'.length) : trimmedPath;
-}
-
-function BreadcrumbPath({ segments, onOpenDirectory }: { segments: BreadcrumbSegment[]; onOpenDirectory: (directoryPath: string) => void }) {
-  return (
-    <nav className="markdown-breadcrumb-path" aria-label="文档路径">
-      {segments.map((segment, index) => (
-        <span key={`${segment.directoryPath}-${segment.label}-${index}`} className="markdown-breadcrumb-segment">
-          {index > 0 && <span className="markdown-breadcrumb-separator">&gt;</span>}
-          {segment.clickable ? (
-            <button type="button" title={`打开目录 ${segment.directoryPath || '项目根目录'}`} onClick={() => onOpenDirectory(segment.directoryPath)}>
-              {segment.label}
-            </button>
-          ) : (
-            <span title={segment.label}>{segment.label}</span>
-          )}
-        </span>
-      ))}
-    </nav>
-  );
-}
-
-type ProjectFileTreeNode = {
-  id: string;
-  name: string;
-  path: string;
-  type: 'file' | 'directory';
-  children: ProjectFileTreeNode[];
-};
-
-function ProjectDirectoryPreview({
-  workspace,
-  fileNodes,
-  directoryPath,
-  onOpenDirectory,
-  onOpenFile,
-  onSelectFileNode
-}: {
-  workspace?: Workspace;
-  fileNodes: FileNode[];
-  directoryPath: string;
-  onOpenDirectory: (directoryPath: string) => void;
-  onOpenFile: (filePath: string) => void;
-  onSelectFileNode: (path: string, type: 'file' | 'directory') => void;
-}) {
-  const treeNodes = useMemo(() => buildProjectFileTree(fileNodes), [fileNodes]);
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(getDirectoryAncestorPaths(directoryPath)));
-  const [selectedPath, setSelectedPath] = useState(directoryPath);
-
-  useEffect(() => {
-    setSelectedPath(directoryPath);
-    setExpandedPaths((current) => {
-      const next = new Set(current);
-      for (const path of getDirectoryAncestorPaths(directoryPath)) {
-        next.add(path);
-      }
-      if (directoryPath) {
-        next.add(directoryPath);
-      }
-      return next;
-    });
-  }, [directoryPath]);
-
-  const toggleDirectory = (path: string) => {
-    setExpandedPaths((current) => {
-      const next = new Set(current);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-      return next;
-    });
-  };
-
-  const openDirectory = (path: string) => {
-    setSelectedPath(path);
-    setExpandedPaths((current) => new Set([...current, ...getDirectoryAncestorPaths(path), path]));
-    onOpenDirectory(path);
-  };
-
-  const selectNode = (path: string, type: 'file' | 'directory') => {
-    setSelectedPath(path);
-    onSelectFileNode(path, type);
-  };
-
-  return (
-    <section className="project-directory-browser file-tree-panel" aria-label={`${workspace?.name ?? '项目'} 文件目录`}>
-      <div className="file-tree-list">
-        {treeNodes.length > 0 ? (
-          treeNodes.map((node) => (
-            <ProjectFileTreeNodeRow
-              key={node.path}
-              node={node}
-              depth={0}
-              selectedPath={selectedPath}
-              expandedPaths={expandedPaths}
-              onSelect={selectNode}
-              onToggleDirectory={toggleDirectory}
-              onOpenDirectory={openDirectory}
-              onOpenFile={onOpenFile}
-            />
-          ))
-        ) : (
-          <div className="file-tree-empty">暂无文件</div>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function ProjectFileTreeNodeRow({
-  node,
-  depth,
-  selectedPath,
-  expandedPaths,
-  onSelect,
-  onToggleDirectory,
-  onOpenDirectory,
-  onOpenFile
-}: {
-  node: ProjectFileTreeNode;
-  depth: number;
-  selectedPath: string;
-  expandedPaths: Set<string>;
-  onSelect: (path: string, type: 'file' | 'directory') => void;
-  onToggleDirectory: (path: string) => void;
-  onOpenDirectory: (path: string) => void;
-  onOpenFile: (path: string) => void;
-}) {
-  const isFolder = node.type === 'directory';
-  const isExpanded = isFolder && expandedPaths.has(node.path);
-  const hasChildren = node.children.length > 0;
-
-  return (
-    <div>
-      <div className="file-tree-row-wrap">
-        <button
-          type="button"
-          className={`file-tree-row ${isFolder ? 'is-folder' : 'is-file'} ${isExpanded ? 'is-expanded' : ''} ${selectedPath === node.path ? 'is-selected' : ''}`}
-          style={{ paddingLeft: `${depth * 10}px` }}
-          onClick={() => onSelect(node.path, node.type)}
-          onDoubleClick={(event) => {
-            event.preventDefault();
-            if (isFolder) {
-              onOpenDirectory(node.path);
-              return;
-            }
-            onOpenFile(node.path);
-          }}
-        >
-          {isFolder && hasChildren ? (
-            <span
-              className={`file-tree-chevron ${isExpanded ? 'is-open' : ''}`}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onToggleDirectory(node.path);
-              }}
-            >
-              &rsaquo;
-            </span>
-          ) : (
-            <span className="file-tree-spacer" aria-hidden />
-          )}
-          <span className="file-tree-icon" aria-hidden>
-            {isFolder ? (isExpanded ? <FolderOpen size={13} /> : <Folder size={13} />) : renderProjectFileIcon(node.name)}
-          </span>
-          <span className="file-tree-name">{node.name}</span>
-          {isFolder && (
-            <span className="file-tree-row-action" aria-hidden>
-              <Plus size={15} />
-            </span>
-          )}
-        </button>
-      </div>
-      {isFolder && isExpanded && hasChildren && (
-        <div className="file-tree-children">
-          {node.children.map((child) => (
-            <ProjectFileTreeNodeRow
-              key={child.path}
-              node={child}
-              depth={depth + 1}
-              selectedPath={selectedPath}
-              expandedPaths={expandedPaths}
-              onSelect={onSelect}
-              onToggleDirectory={onToggleDirectory}
-              onOpenDirectory={onOpenDirectory}
-              onOpenFile={onOpenFile}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function renderProjectFileIcon(fileName: string) {
-  const lowerName = fileName.toLowerCase();
-  if (lowerName.endsWith('.md') || lowerName.endsWith('.mdx')) {
-    return <span className="file-tree-file-badge is-markdown">M↓</span>;
-  }
-  if (lowerName.endsWith('.json')) {
-    return <span className="file-tree-file-badge is-json">{`{}`}</span>;
-  }
-  if (lowerName.endsWith('.ts') || lowerName.endsWith('.tsx') || lowerName.endsWith('.js') || lowerName.endsWith('.jsx') || lowerName.endsWith('.py')) {
-    return <FileCode2 size={13} />;
-  }
-  return <FileText size={13} />;
-}
-
-function resolveProjectFileNode(fileNodes: FileNode[], path: string) {
-  if (!path) {
-    return null;
-  }
-  return fileNodes.find((fileNode) => fileNode.path === path) ?? null;
-}
-
-function buildProjectFileTree(fileNodes: FileNode[]): ProjectFileTreeNode[] {
-  const nodesByPath = new Map<string, ProjectFileTreeNode>();
-  const roots: ProjectFileTreeNode[] = [];
-  const sortedNodes = [...fileNodes].sort((first, second) => first.depth - second.depth || first.path.localeCompare(second.path));
-
-  for (const fileNode of sortedNodes) {
-    const node: ProjectFileTreeNode = {
-      id: fileNode.id,
-      name: fileNode.name,
-      path: fileNode.path,
-      type: fileNode.type,
-      children: []
-    };
-    nodesByPath.set(node.path, node);
-    const parentPath = node.path.split('/').slice(0, -1).join('/');
-    const parent = parentPath ? nodesByPath.get(parentPath) : null;
-    if (parent) {
-      parent.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-
-  const sortNodes = (nodes: ProjectFileTreeNode[]) => {
-    nodes.sort((first, second) => {
-      if (first.type !== second.type) {
-        return first.type === 'directory' ? -1 : 1;
-      }
-      return first.name.localeCompare(second.name);
-    });
-    nodes.forEach((node) => sortNodes(node.children));
-  };
-  sortNodes(roots);
-  return roots;
-}
-
-function getDirectoryAncestorPaths(directoryPath: string) {
-  if (!directoryPath) {
-    return [];
-  }
-  const segments = directoryPath.split('/').filter(Boolean);
-  return segments.map((_, index) => segments.slice(0, index + 1).join('/'));
-}
-
-function FloatingMarkdownOutline({ outline, onClose }: { outline: Array<{ level: number; text: string; line: number }>; onClose: () => void }) {
-  return (
-    <aside className="markdown-outline-floating" aria-label="Markdown 浮动大纲">
-      <div className="markdown-outline-floating-head">
-        <strong>大纲</strong>
-        <button type="button" onClick={onClose} aria-label="关闭大纲">
-          <X size={12} />
-        </button>
-      </div>
-      <div className="markdown-outline-floating-list">
-        {outline.length > 0 ? (
-          outline.map((item) => (
-            <a key={`${item.line}-${item.text}`} style={{ paddingLeft: `${Math.max(0, item.level - 1) * 10}px` }} href={`#md-line-${item.line}`}>
-              {item.text}
-            </a>
-          ))
-        ) : (
-          <span>暂无标题</span>
-        )}
-      </div>
-    </aside>
-  );
-}
-
-function ContinuousMarkdownPreview({
-  tabId,
-  markdown,
-  isWrapEnabled,
-  annotations,
-  annotationDraft,
-  onStartAnnotation,
-  onDraftChange,
-  onCancelDraft,
-  onConfirmDraft,
-  onRemoveAnnotation
-}: {
-  tabId: string;
-  markdown: string;
-  isWrapEnabled: boolean;
-  annotations: PreviewAnnotation[];
-  annotationDraft: PreviewAnnotationDraft;
-  onStartAnnotation: (tabId: string, lineRange: { startLine: number; endLine: number }) => void;
-  onDraftChange: (body: string) => void;
-  onCancelDraft: () => void;
-  onConfirmDraft: () => void;
-  onRemoveAnnotation: (annotationId: string) => void;
-}) {
-  const paragraphs = useMemo(() => splitMarkdownBlocks(markdown), [markdown]);
-
-  return (
-    <div className={`continuous-markdown-preview ${isWrapEnabled ? 'wrap-enabled' : 'wrap-disabled'}`}>
-      <article className="markdown-continuous-document">
-        {paragraphs.map((paragraph) => {
-          const paragraphAnnotations = paragraph.type === 'content'
-            ? annotations.filter((annotation) => annotation.lineRange.startLine === paragraph.startLine && annotation.lineRange.endLine === paragraph.endLine)
-            : [];
-          const paragraphDraft = paragraph.type === 'content' && annotationDraft && annotationDraft.lineRange.startLine === paragraph.startLine && annotationDraft.lineRange.endLine === paragraph.endLine
-              ? annotationDraft
-              : null;
-
-          return (
-            <MarkdownParagraphPreview
-              key={`${tabId}-${paragraph.startLine}-${paragraph.endLine}`}
-              paragraph={paragraph}
-              annotations={paragraphAnnotations}
-              annotationDraft={paragraphDraft}
-              onStartAnnotation={() => {
-                if (paragraph.type === 'content') {
-                  onStartAnnotation(tabId, { startLine: paragraph.startLine, endLine: paragraph.endLine });
-                }
-              }}
-              onDraftChange={onDraftChange}
-              onCancelDraft={onCancelDraft}
-              onConfirmDraft={onConfirmDraft}
-              onRemoveAnnotation={onRemoveAnnotation}
-            />
-          );
-        })}
-      </article>
-    </div>
-  );
-}
-
-function MarkdownParagraphPreview({
-  paragraph,
-  annotations,
-  annotationDraft,
-  onStartAnnotation,
-  onDraftChange,
-  onCancelDraft,
-  onConfirmDraft,
-  onRemoveAnnotation
-}: {
-  paragraph: MarkdownBlock;
-  annotations: PreviewAnnotation[];
-  annotationDraft: PreviewAnnotationDraft;
-  onStartAnnotation: () => void;
-  onDraftChange: (body: string) => void;
-  onCancelDraft: () => void;
-  onConfirmDraft: () => void;
-  onRemoveAnnotation: (annotationId: string) => void;
-}) {
-  const visibleAnnotations = annotationDraft?.annotationId
-    ? annotations.filter((annotation) => annotation.id !== annotationDraft.annotationId)
-    : annotations;
-  const lineNumbers = Array.from({ length: paragraph.endLine - paragraph.startLine + 1 }, (_, index) => paragraph.startLine + index);
-
-  return (
-    <section
-      className={`markdown-paragraph-preview ${paragraph.type === 'blank' ? 'blank' : ''}`}
-      aria-label={`Markdown ${formatLineRange(paragraph)}`}
-      data-source-line-start={paragraph.startLine}
-      data-source-line-end={paragraph.endLine}
-    >
-      <div className="markdown-line-gutter-block" aria-hidden="true">
-        {lineNumbers.map((lineNumber) => <span key={lineNumber} id={`md-line-${lineNumber}`}>{lineNumber}</span>)}
-      </div>
-      <div className="markdown-paragraph-body">
-        {paragraph.type === 'content' ? (
-          <>
-            <button
-              type="button"
-              className="paragraph-annotation-button"
-              onClick={onStartAnnotation}
-              aria-label={`批注 ${formatLineRange(paragraph)}`}
-              title={`批注 ${formatLineRange(paragraph)}`}
-            >
-              批注
-            </button>
-            <div className="file-markdown-block-body splitspace-md-editor-preview" data-color-mode="light">
-              <Suspense fallback={<div className="markdown-preview-loading">正在加载 Markdown 预览…</div>}>
-                <MarkdownPreview source={paragraph.content} />
-              </Suspense>
-            </div>
-          </>
-        ) : (
-          <div className="markdown-blank-line" aria-hidden="true" />
-        )}
-        {annotationDraft ? (
-          <PreviewAnnotationDraftEditor
-            draft={annotationDraft}
-            onBodyChange={onDraftChange}
-            onCancel={onCancelDraft}
-            onConfirm={onConfirmDraft}
-          />
-        ) : null}
-        {visibleAnnotations.length > 0 && (
-          <div className="paragraph-annotations">
-            {visibleAnnotations.map((annotation) => (
-              <InlineAnnotationCard key={annotation.id} annotation={annotation} onRemove={onRemoveAnnotation} />
-            ))}
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function InlineAnnotationCard({ annotation, onRemove }: { annotation: PreviewAnnotation; onRemove: (annotationId: string) => void }) {
-  return (
-    <div className="inline-annotation-card" role="note">
-      <div className="fvp-annotation-marker-head">
-        <span className="fvp-annotation-title">
-          <MessageCircle size={13} /> 批注
-        </span>
-        <span className="fvp-annotation-marker-tools">
-          <code>{formatLineRangeWithCount(annotation.lineRange)}</code>
-          <button type="button" className="fvp-annotation-remove" onClick={() => onRemove(annotation.id)} aria-label="删除批注">
-            <X size={11} />
-          </button>
-        </span>
-      </div>
-      <p>{annotation.body}</p>
-      <small>{annotation.createdAt}</small>
-    </div>
-  );
-}
-
-function MarkdownPreviewBlock({
-  block,
-  annotations,
-  annotationDraft,
-  onStartAnnotation,
-  onDraftChange,
-  onCancelDraft,
-  onConfirmDraft,
-  onRemoveAnnotation
-}: {
-  block: MarkdownBlock;
-  annotations: PreviewAnnotation[];
-  annotationDraft: PreviewAnnotationDraft;
-  onStartAnnotation: () => void;
-  onDraftChange: (body: string) => void;
-  onCancelDraft: () => void;
-  onConfirmDraft: () => void;
-  onRemoveAnnotation: (annotationId: string) => void;
-}) {
-  return (
-    <article
-      className="fvp-markdown-annotatable-block splitspace-markdown-block"
-      id={`md-line-${block.startLine}`}
-      data-source-line-start={block.startLine}
-      data-source-line-end={block.endLine}
-    >
-      <button
-        type="button"
-        className="fvp-markdown-annotation-button"
-        onClick={onStartAnnotation}
-        aria-label={`批注 ${formatLineRange(block)}`}
-        title={`批注 ${formatLineRange(block)}`}
-      >
-        批注
-      </button>
-      <div className="file-markdown-block-body splitspace-md-editor-preview" data-color-mode="light">
-        <Suspense fallback={<div className="markdown-preview-loading">正在加载 Markdown 预览…</div>}>
-          <MarkdownPreview source={block.content} />
-        </Suspense>
-      </div>
-      {annotations.map((annotation) => (
-        <PreviewAnnotationMarker key={annotation.id} annotation={annotation} onRemove={onRemoveAnnotation} />
-      ))}
-      {annotationDraft ? (
-        <PreviewAnnotationDraftEditor
-          draft={annotationDraft}
-          onBodyChange={onDraftChange}
-          onCancel={onCancelDraft}
-          onConfirm={onConfirmDraft}
-        />
-      ) : null}
-    </article>
-  );
-}
-
-function PreviewAnnotationMarker({ annotation, onRemove }: { annotation: PreviewAnnotation; onRemove: (annotationId: string) => void }) {
-  const [isOpen, setIsOpen] = useState(false);
-
-  return (
-    <div className="fvp-annotation-pin" role="note">
-      <button
-        type="button"
-        className={`fvp-annotation-pin-button ${isOpen ? 'active' : ''}`}
-        onClick={() => setIsOpen((open) => !open)}
-        aria-label={`查看 ${formatLineRange(annotation.lineRange)} 批注`}
-        title={`查看 ${formatLineRange(annotation.lineRange)} 批注`}
-      >
-        <MessageCircle size={14} />
-      </button>
-      {isOpen && (
-        <div className="fvp-annotation-popover">
-          <div className="fvp-annotation-marker-head">
-            <span className="fvp-annotation-title">
-              <MessageCircle size={13} />
-              批注
-            </span>
-            <span className="fvp-annotation-marker-tools">
-              <code>{formatLineRangeWithCount(annotation.lineRange)}</code>
-              <button type="button" className="fvp-annotation-remove" onClick={() => onRemove(annotation.id)} aria-label="删除批注">
-                <X size={11} />
-              </button>
-            </span>
-          </div>
-          <p>{annotation.body}</p>
-          <small>{annotation.createdAt}</small>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function PreviewAnnotationDraftEditor({
-  draft,
-  onBodyChange,
-  onCancel,
-  onConfirm
-}: {
-  draft: NonNullable<PreviewAnnotationDraft>;
-  onBodyChange: (body: string) => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div className="fvp-annotation-draft fvp-annotation-draft-inline" role="region" aria-label="Markdown 预览批注">
-      <div className="fvp-annotation-draft-head">
-        <span className="fvp-annotation-title">
-          <MessageSquare size={13} />
-          {draft.annotationId ? '编辑批注' : 'Markdown 预览批注'}
-        </span>
-        <code>{formatLineRangeWithCount(draft.lineRange)}</code>
-      </div>
-      <textarea
-        className="fvp-annotation-draft-input"
-        value={draft.body}
-        onChange={(event) => onBodyChange(event.target.value)}
-        placeholder="写下你想让 AI 注意的问题或要求"
-      />
-      <div className="fvp-annotation-draft-actions">
-        <button type="button" className="ghost fvp-action-btn" onClick={onCancel}>取消</button>
-        <button type="button" className="fvp-annotation-submit" disabled={!draft.body.trim()} onClick={onConfirm}>
-          {draft.annotationId ? '保存修改' : '注释'}
-        </button>
-      </div>
-    </div>
   );
 }
 

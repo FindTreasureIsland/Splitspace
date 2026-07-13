@@ -5,6 +5,7 @@ import type {
   ClaudeStreamEvent,
   ContextItem,
   CreateContextItemRequest,
+  CreateWorkspaceFromDirectoryResult,
   InboxItem,
   ListContextItemsRequest,
   ListInboxItemsRequest,
@@ -21,11 +22,16 @@ import type {
   TerminalOutputEvent,
   TerminalResizeRequest,
   TerminalWriteRequest,
-  UpdateInboxItemStatusRequest
+  UpdateInboxItemStatusRequest,
+  UpdateWorkspaceSettingsRequest,
+  Workspace
 } from '../shared/domain.js';
 
 const workspaces: SplitspaceApi['workspaces'] = {
-  getSnapshot: () => ipcRenderer.invoke('splitspace:workspaces:getSnapshot') as Promise<SplitspaceSnapshot>
+  getSnapshot: () => ipcRenderer.invoke('splitspace:workspaces:getSnapshot') as Promise<SplitspaceSnapshot>,
+  createFromDirectory: () => ipcRenderer.invoke('splitspace:workspaces:createFromDirectory') as Promise<CreateWorkspaceFromDirectoryResult>,
+  setActive: (workspaceId: string) => ipcRenderer.invoke('splitspace:workspaces:setActive', workspaceId) as Promise<SplitspaceSnapshot>,
+  updateSettings: (request: UpdateWorkspaceSettingsRequest) => ipcRenderer.invoke('splitspace:workspaces:updateSettings', request) as Promise<Workspace | null>
 };
 
 const sessions: SplitspaceApi['sessions'] = {

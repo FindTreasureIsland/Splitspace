@@ -1,21 +1,254 @@
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { Workspace } from '../../shared/domain.js';
+import type { UpdateWorkspaceSettingsRequest, Workspace } from '../../shared/domain.js';
+
+interface WorkspaceStoreState {
+  version: 1;
+  activeWorkspaceId: string;
+  workspaces: Workspace[];
+}
 
 export class WorkspaceService {
-  constructor(private readonly workspaces: Workspace[]) {}
+  private readonly storePath: string;
+  private state: WorkspaceStoreState;
+
+  constructor(seedWorkspaces: Workspace[] = [], userDataPath = process.cwd(), seedActiveWorkspaceId?: string) {
+    this.storePath = path.join(userDataPath, 'splitspace-workspaces.json');
+    this.state = this.readStore(seedWorkspaces, seedActiveWorkspaceId);
+    this.writeStore();
+  }
 
   list() {
-    return this.workspaces;
+    return this.state.workspaces;
+  }
+
+  getActiveWorkspaceId() {
+    return this.state.activeWorkspaceId;
+  }
+
+  setActiveWorkspace(workspaceId: string) {
+    const workspace = this.findWorkspace(workspaceId);
+    if (!workspace) {
+      throw new Error(`Workspace not found: ${workspaceId}`);
+    }
+
+    workspace.lastOpenedAt = new Date().toISOString();
+    this.state.activeWorkspaceId = workspace.id;
+    this.writeStore();
+    return workspace;
+  }
+
+  createFromDirectory(directoryPath: string) {
+    const rootPath = this.canonicalizeDirectory(directoryPath);
+    const existing = this.state.workspaces.find((workspace) => path.resolve(workspace.rootPath) === rootPath);
+    if (existing) {
+      this.setActiveWorkspace(existing.id);
+      return existing;
+    }
+
+    const now = new Date().toISOString();
+    const workspace: Workspace = {
+      id: `workspace-${randomUUID()}`,
+      name: path.basename(rootPath) || 'Workspace',
+      rootPath,
+      displayPath: this.createDisplayPath(rootPath),
+      ownerId: 'local-user',
+      syncState: 'local',
+      settings: {
+        ignoredGlobs: ['node_modules', '.git', 'dist'],
+        defaultRuntimeProfileId: 'engine-codex'
+      },
+      createdAt: now,
+      lastOpenedAt: now,
+      fileCount: countWorkspaceFiles(rootPath),
+      sessionCount: 0
+    };
+
+    this.state.workspaces.unshift(workspace);
+    this.state.activeWorkspaceId = workspace.id;
+    this.writeStore();
+    return workspace;
+  }
+
+  updateSettings(request: UpdateWorkspaceSettingsRequest) {
+    const workspace = this.findWorkspace(request.workspaceId);
+    if (!workspace) {
+      return null;
+    }
+
+    if (typeof request.name === 'string' && request.name.trim()) {
+      workspace.name = request.name.trim();
+    }
+
+    if (request.settings) {
+      workspace.settings = {
+        ...workspace.settings,
+        ...request.settings
+      };
+    }
+    this.writeStore();
+    return workspace;
   }
 
   resolveWorkspacePath(workspaceId: string) {
-    const workspace = this.workspaces.find((item) => item.id === workspaceId);
-    return path.resolve(workspace?.rootPath || process.cwd());
+    const workspace = this.findWorkspace(workspaceId);
+    if (!workspace) {
+      throw new Error(`Workspace not found: ${workspaceId}`);
+    }
+    return path.resolve(workspace.rootPath);
   }
 
   resolveWorkspaceDisplayPath(workspaceId: string) {
-    const absolutePath = this.resolveWorkspacePath(workspaceId);
-    const base = path.basename(absolutePath) || absolutePath;
+    return this.createDisplayPath(this.resolveWorkspacePath(workspaceId));
+  }
+
+  resolveDocumentPath(workspaceId: string | undefined, pathValue: string) {
+    if (workspaceId) {
+      const rootPath = this.resolveWorkspacePath(workspaceId);
+      const targetPath = path.isAbsolute(pathValue) ? path.resolve(pathValue) : path.resolve(rootPath, pathValue);
+      this.assertInsideWorkspace(rootPath, targetPath);
+      return targetPath;
+    }
+
+    const targetPath = path.resolve(pathValue);
+    const allowed = this.state.workspaces.some((workspace) => {
+      const rootPath = path.resolve(workspace.rootPath);
+      return isPathInside(rootPath, targetPath);
+    });
+
+    if (!allowed) {
+      throw new Error('File access is limited to registered Splitspace workspaces.');
+    }
+
+    return targetPath;
+  }
+
+  private readStore(seedWorkspaces: Workspace[], seedActiveWorkspaceId?: string): WorkspaceStoreState {
+    try {
+      const rawValue = readFileSync(this.storePath, 'utf8');
+      const parsed = JSON.parse(rawValue) as Partial<WorkspaceStoreState>;
+      const persistedWorkspaces = Array.isArray(parsed.workspaces) ? parsed.workspaces.filter(isWorkspaceLike).filter(isUserWorkspace).map(normalizeWorkspace) : [];
+      const seedDefaults = seedWorkspaces.filter(isUserWorkspace).map(normalizeWorkspace);
+      const workspaces = mergeSeedAndPersistedWorkspaces(seedDefaults, persistedWorkspaces);
+      const activeWorkspaceId = typeof parsed.activeWorkspaceId === 'string' && workspaces.some((workspace) => workspace.id === parsed.activeWorkspaceId)
+        ? parsed.activeWorkspaceId
+        : seedActiveWorkspaceId && workspaces.some((workspace) => workspace.id === seedActiveWorkspaceId)
+          ? seedActiveWorkspaceId
+          : workspaces[0]?.id ?? '';
+
+      if (workspaces.length > 0) {
+        return { version: 1, activeWorkspaceId, workspaces };
+      }
+    } catch {
+      // Fall through to seed data.
+    }
+
+    const workspaces = seedWorkspaces.filter(isUserWorkspace).map(normalizeWorkspace);
+    const activeWorkspaceId = seedActiveWorkspaceId && workspaces.some((workspace) => workspace.id === seedActiveWorkspaceId)
+      ? seedActiveWorkspaceId
+      : workspaces[0]?.id ?? '';
+    return { version: 1, activeWorkspaceId, workspaces };
+  }
+
+  private writeStore() {
+    mkdirSync(path.dirname(this.storePath), { recursive: true });
+    writeFileSync(this.storePath, JSON.stringify(this.state, null, 2), 'utf8');
+  }
+
+  private findWorkspace(workspaceId: string) {
+    return this.state.workspaces.find((workspace) => workspace.id === workspaceId);
+  }
+
+  private canonicalizeDirectory(directoryPath: string) {
+    const rootPath = path.resolve(directoryPath);
+    if (!existsSync(rootPath)) {
+      throw new Error(`Workspace path does not exist: ${rootPath}`);
+    }
+
+    if (!statSync(rootPath).isDirectory()) {
+      throw new Error(`Workspace path is not a directory: ${rootPath}`);
+    }
+
+    return rootPath;
+  }
+
+  private assertInsideWorkspace(rootPath: string, targetPath: string) {
+    if (!isPathInside(rootPath, targetPath)) {
+      throw new Error('File access is limited to the selected workspace.');
+    }
+  }
+
+  private createDisplayPath(rootPath: string) {
+    const base = path.basename(rootPath) || rootPath;
     return `./${base}`;
+  }
+}
+
+function normalizeWorkspace(workspace: Workspace): Workspace {
+  const rootPath = path.resolve(workspace.rootPath);
+  return {
+    ...workspace,
+    rootPath,
+    displayPath: workspace.displayPath ?? `./${path.basename(rootPath) || rootPath}`,
+    settings: workspace.settings ?? {},
+    lastOpenedAt: workspace.lastOpenedAt || new Date().toISOString(),
+    fileCount: workspace.fileCount ?? 0,
+    sessionCount: workspace.sessionCount ?? 0
+  };
+}
+
+function isWorkspaceLike(value: unknown): value is Workspace {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+
+  const candidate = value as Partial<Workspace>;
+  return typeof candidate.id === 'string' && typeof candidate.name === 'string' && typeof candidate.rootPath === 'string';
+}
+
+function isUserWorkspace(workspace: Workspace) {
+  return workspace.id !== 'workspace-reference' && workspace.name !== 'desktop-cc-gui';
+}
+
+function mergeSeedAndPersistedWorkspaces(seedWorkspaces: Workspace[], persistedWorkspaces: Workspace[]) {
+  const merged = persistedWorkspaces.map((persisted) => {
+    const seedWorkspace = seedWorkspaces.find((workspace) => workspace.id === persisted.id || path.resolve(workspace.rootPath) === path.resolve(persisted.rootPath));
+    if (!seedWorkspace) {
+      return persisted;
+    }
+
+    return {
+      ...seedWorkspace,
+      ...persisted,
+      rootPath: seedWorkspace.rootPath,
+      displayPath: persisted.displayPath ?? seedWorkspace.displayPath,
+      settings: {
+        ...seedWorkspace.settings,
+        ...persisted.settings
+      }
+    };
+  });
+
+  for (const seedWorkspace of seedWorkspaces) {
+    if (!merged.some((workspace) => workspace.id === seedWorkspace.id || path.resolve(workspace.rootPath) === path.resolve(seedWorkspace.rootPath))) {
+      merged.push(seedWorkspace);
+    }
+  }
+
+  return merged;
+}
+
+function isPathInside(rootPath: string, targetPath: string) {
+  const relativePath = path.relative(rootPath, targetPath);
+  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath));
+}
+
+function countWorkspaceFiles(rootPath: string) {
+  try {
+    const entries = statSync(rootPath).isDirectory() ? 1 : 0;
+    return entries;
+  } catch {
+    return 0;
   }
 }

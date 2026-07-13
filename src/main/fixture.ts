@@ -4,6 +4,26 @@ export const snapshot: SplitspaceSnapshot = {
   activeWorkspaceId: 'workspace-splitspace',
   workspaces: [
     {
+      id: 'workspace-work',
+      name: '工作',
+      rootPath: '/Users/crio/Library/CloudStorage/OneDrive-个人/Obsidian/工作',
+      ownerId: 'user-crio',
+      syncState: 'pending',
+      lastOpenedAt: 'Today',
+      fileCount: 0,
+      sessionCount: 0
+    },
+    {
+      id: 'workspace-slides',
+      name: '幻灯片',
+      rootPath: '/Users/crio/my-slide',
+      ownerId: 'user-crio',
+      syncState: 'pending',
+      lastOpenedAt: 'Today',
+      fileCount: 0,
+      sessionCount: 0
+    },
+    {
       id: 'workspace-splitspace',
       name: 'Splitspace',
       rootPath: '/Users/crio/Documents/GitHub/Splitspace',
@@ -12,15 +32,6 @@ export const snapshot: SplitspaceSnapshot = {
       lastOpenedAt: '1 min ago',
       fileCount: 148,
       sessionCount: 12
-    },
-    {
-      id: 'workspace-reference',
-      name: 'desktop-cc-gui',
-      rootPath: '/Users/crio/Documents/GitHub/desktop-cc-gui',
-      syncState: 'local',
-      lastOpenedAt: '17 min ago',
-      fileCount: 1328,
-      sessionCount: 31
     }
   ],
   workspaceMembers: [
