@@ -92,7 +92,9 @@ const documents: SplitspaceApi['documents'] = {
 const context: SplitspaceApi['context'] = {
   listItems: (request?: ListContextItemsRequest) => ipcRenderer.invoke('splitspace:context:listItems', request) as Promise<ContextItem[]>,
   getItem: (id: string) => ipcRenderer.invoke('splitspace:context:getItem', id) as Promise<ContextItem | null>,
-  createItem: (request: CreateContextItemRequest) => ipcRenderer.invoke('splitspace:context:createItem', request) as Promise<ContextItem>
+  createItem: (request: CreateContextItemRequest) => ipcRenderer.invoke('splitspace:context:createItem', request) as Promise<ContextItem>,
+  deleteItem: (id: string) => ipcRenderer.invoke('splitspace:context:deleteItem', id) as Promise<boolean>,
+  deleteByTaskId: (taskId: string) => ipcRenderer.invoke('splitspace:context:deleteByTaskId', taskId) as Promise<number>
 };
 
 const inbox: SplitspaceApi['inbox'] = {

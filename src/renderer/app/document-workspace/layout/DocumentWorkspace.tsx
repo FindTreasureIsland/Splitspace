@@ -20,6 +20,7 @@ type DocumentWorkspaceProps = {
   onOpenDirectory: (directoryPath: string) => void;
   onOpenFile: (filePath: string) => void;
   onSelectFileNode: (path: string, type: 'file' | 'directory') => void;
+  onAddToContext?: (document: { title: string; path: string; markdown: string; kind?: string }) => void;
 };
 
 export function DocumentWorkspace({
@@ -35,7 +36,8 @@ export function DocumentWorkspace({
   onRemoveAnnotation,
   onOpenDirectory,
   onOpenFile,
-  onSelectFileNode
+  onSelectFileNode,
+  onAddToContext
 }: DocumentWorkspaceProps) {
   const isDirectoryTab = tab.kind === 'directory';
   const [mode, setMode] = useState<DocumentMode>(tab.isEmpty ? 'edit' : 'preview');
@@ -99,6 +101,7 @@ export function DocumentWorkspace({
           mode={mode}
           showOutline={showOutline}
           onCopy={copyMarkdown}
+          onAddToContext={() => onAddToContext?.({ title: tab.title, path: tab.path, markdown: markdownValue, kind: tab.kind })}
           onToggleMode={() => setMode((current) => (current === 'preview' ? 'edit' : 'preview'))}
           onToggleOutline={() => setShowOutline((visible) => !visible)}
         />

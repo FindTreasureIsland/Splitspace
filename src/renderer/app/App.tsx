@@ -39,7 +39,7 @@ import {
   Loader2,
   AlertTriangle
 } from 'lucide-react';
-import type { ClaudeChatMessage, EngineProfile, FileNode, InboxItem, PersistedSessionState, Session, SplitspaceSnapshot, Workspace } from '../../shared/domain';
+import type { ClaudeChatMessage, ContextItem, EngineProfile, FileNode, InboxItem, PersistedSessionState, Session, SplitspaceSnapshot, Workspace } from '../../shared/domain';
 import { DocumentTabs, DocumentWorkspace, type DocumentAnnotation as PreviewAnnotation, type DocumentAnnotationDraft as PreviewAnnotationDraft, type DocumentTab as PreviewTab } from './document-workspace';
 
 const fallbackSnapshot: SplitspaceSnapshot = {
@@ -332,6 +332,7 @@ export function App() {
   const [rightSidebarWidth, setRightSidebarWidth] = useState(520);
   const [searchOpen, setSearchOpen] = useState(false);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [contextItems, setContextItems] = useState<ContextItem[]>([]);
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [activeRunIds, setActiveRunIds] = useState<Record<string, string>>({});
@@ -413,6 +414,7 @@ export function App() {
       const nextSnapshot = await window.splitspace.getSnapshot();
       setSnapshot(nextSnapshot);
       setInboxItems(nextSnapshot.inboxItems ?? []);
+      setContextItems(nextSnapshot.contextItems ?? []);
       const mappedSessions = mapSessions(nextSnapshot.sessions);
       const persisted = await readPersistedSessions();
       const nextSessions = mergePersistedSessions(mappedSessions, persisted?.sessions ?? []);
@@ -514,6 +516,7 @@ export function App() {
           }
           return next;
         });
+        void window.splitspace?.context?.listItems().then(setContextItems);
       }
     });
   }, []);
@@ -530,6 +533,16 @@ export function App() {
   const activeSessionRunId = activeSession ? activeRunIds[activeSession.id] : undefined;
   const visibleInboxItems = inboxItems.filter((item) => !activeWorkspace?.id || item.workspaceId === activeWorkspace.id);
   const unreadInboxCount = visibleInboxItems.filter((item) => item.status === 'unread').length;
+  const activeContextItems = contextItems.filter((item) => {
+    if (!activeSession || item.workspaceId !== activeSession.workspaceId) {
+      return false;
+    }
+    if (!activeSession.taskId) {
+      return true;
+    }
+    return item.payload.taskId === activeSession.taskId || item.sourceId === activeSession.taskId;
+  });
+  const workspaceContextItems = contextItems.filter((item) => (activeSession ? item.workspaceId === activeSession.workspaceId : item.workspaceId === activeWorkspace?.id));
   const projectFilesTab = useMemo(() => createProjectFilesTab(activeWorkspace, snapshot.fileNodes, projectDirectoryPath), [activeWorkspace, projectDirectoryPath, snapshot.fileNodes]);
   const previewTabs = useMemo(() => [projectFilesTab, ...openedMarkdownTabs], [openedMarkdownTabs, projectFilesTab]);
   const openPreviewTabs = openPreviewTabIds.map((id) => previewTabs.find((tab) => tab.id === id)).filter(Boolean) as PreviewTab[];
@@ -556,7 +569,12 @@ export function App() {
   };
 
   const deleteSession = (sessionId: string) => {
+    const sessionToDelete = sessions.find((session) => session.id === sessionId);
     const fallbackId = openSessionTabIds.find((id) => id !== sessionId) ?? sessions.find((session) => session.id !== sessionId)?.id ?? '';
+    if (sessionToDelete?.taskId) {
+      void window.splitspace?.context?.deleteByTaskId(sessionToDelete.taskId);
+      setContextItems((current) => current.filter((item) => item.payload.taskId !== sessionToDelete.taskId && item.sourceId !== sessionToDelete.taskId));
+    }
     setSessions((current) => current.filter((session) => session.id !== sessionId));
     setOpenSessionTabIds((current) => {
       const next = current.filter((id) => id !== sessionId);
@@ -725,6 +743,9 @@ export function App() {
           status: 'draft'
         })
       : null;
+    if (task && window.splitspace?.context) {
+      setContextItems(await window.splitspace.context.listItems());
+    }
     const newSession: UiSession = {
       id: `session-${Date.now()}`,
       workspaceId: workspaceId,
@@ -758,6 +779,7 @@ export function App() {
 
     setSnapshot(result.snapshot);
     setInboxItems(result.snapshot.inboxItems ?? []);
+    setContextItems(result.snapshot.contextItems ?? []);
     setProjectDirectoryPath('');
   };
 
@@ -769,6 +791,7 @@ export function App() {
     const nextSnapshot = await window.splitspace.workspaces.setActive(workspaceId);
     setSnapshot(nextSnapshot);
     setInboxItems(nextSnapshot.inboxItems ?? []);
+    setContextItems(nextSnapshot.contextItems ?? []);
     setProjectDirectoryPath('');
   };
 
@@ -784,6 +807,7 @@ export function App() {
 
     const nextSnapshot = await window.splitspace.workspaces.getSnapshot();
     setSnapshot(nextSnapshot);
+    setContextItems(nextSnapshot.contextItems ?? []);
     setSessions((current) => current.map((session) => (session.workspaceId === workspaceId ? { ...session, projectLabel: workspace.name } : session)));
   };
 
@@ -798,6 +822,7 @@ export function App() {
 
     setSnapshot(nextSnapshot);
     setInboxItems(nextSnapshot.inboxItems ?? []);
+    setContextItems(nextSnapshot.contextItems ?? []);
     setSessions(nextSessions);
     setOpenSessionTabIds((current) => {
       const nextOpenIds = current.filter((id) => nextSessions.some((session) => session.id === id));
@@ -820,6 +845,97 @@ export function App() {
     setActiveSessionId(inboxSessionId);
     setOpenSessionTabIds((current) => (current.includes(inboxSessionId) ? current : [...current, inboxSessionId]));
     setDraft('');
+  };
+
+  const refreshContextItems = async () => {
+    if (!window.splitspace?.context) {
+      return;
+    }
+    setContextItems(await window.splitspace.context.listItems());
+  };
+
+  const addActiveDocumentToContext = async (document: { title: string; path: string; markdown: string; kind?: string }) => {
+    if (!activeSession || !activeWorkspace || !activeSession.taskId || !window.splitspace?.context) {
+      window.alert('请先选择一个任务会话，再将文档加入 Context。');
+      return;
+    }
+
+    const documentKey = `${activeWorkspace.id}::document::${document.path.trim().replace(/\\/g, '/')}`;
+    const alreadyExists = contextItems.some((item) => {
+      const contextItemPath = typeof item.payload.path === 'string' ? item.payload.path : item.sourceId;
+      const contextItemDocumentKey = contextItemPath ? `${item.workspaceId}::${item.type}::${contextItemPath.trim().replace(/\\/g, '/')}` : '';
+      return contextItemDocumentKey === documentKey;
+    });
+
+    try {
+      const item = await window.splitspace.context.createItem({
+        workspaceId: activeWorkspace.id,
+        type: 'document',
+        sourceId: document.path,
+        summary: `文档加入 Context：${document.title}`,
+        payload: {
+          taskId: activeSession.taskId,
+          title: document.title,
+          path: document.path,
+          kind: document.kind ?? 'markdown',
+          excerpt: document.markdown.slice(0, 1200)
+        }
+      });
+      setContextItems((current) => [
+        item,
+        ...current.filter((contextItem) => {
+          const contextItemPath = typeof contextItem.payload.path === 'string' ? contextItem.payload.path : contextItem.sourceId;
+          const contextItemDocumentKey = contextItemPath
+            ? `${contextItem.workspaceId}::${contextItem.type}::${contextItemPath.trim().replace(/\\/g, '/')}`
+            : '';
+          return contextItem.id !== item.id && contextItemDocumentKey !== documentKey;
+        })
+      ]);
+      window.alert(alreadyExists ? '该文档已经在当前 Workspace Context 中。' : '已将文档加入当前 Workspace Context。');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误';
+      window.alert(`文档加入 Context 失败：${message}`);
+    }
+  };
+
+  const createDecisionContextItem = async () => {
+    if (!activeSession || !activeWorkspace || !activeSession.taskId || !window.splitspace?.context) {
+      return;
+    }
+
+    const decision = window.prompt('记录当前任务的一条决策：');
+    if (!decision?.trim()) {
+      return;
+    }
+
+    const item = await window.splitspace.context.createItem({
+      workspaceId: activeWorkspace.id,
+      type: 'decision',
+      sourceId: activeSession.taskId,
+      summary: `决策：${decision.trim()}`,
+      payload: {
+        taskId: activeSession.taskId,
+        decision: decision.trim(),
+        recordedBy: 'local-user'
+      }
+    });
+    setContextItems((current) => [item, ...current.filter((contextItem) => contextItem.id !== item.id)]);
+  };
+
+  const removeContextItem = async (contextItem: ContextItem) => {
+    if (!window.splitspace?.context?.deleteItem) {
+      return;
+    }
+
+    const confirmed = window.confirm('从 Context 中移除该记录？这不会删除本地文件，只会移除 Splitspace 中的上下文引用。');
+    if (!confirmed) {
+      return;
+    }
+
+    const deleted = await window.splitspace.context.deleteItem(contextItem.id);
+    if (deleted) {
+      setContextItems((current) => current.filter((item) => item.id !== contextItem.id));
+    }
   };
 
   const sendMessage = async (event: FormEvent) => {
@@ -884,6 +1000,7 @@ export function App() {
           status: 'running'
         });
         taskId = task.id;
+        await refreshContextItems();
       }
     }
 
@@ -1011,8 +1128,12 @@ export function App() {
       )}
       <WorkspacePanel
         activeSession={activeSession}
+        taskContextItems={activeContextItems}
+        workspaceContextItems={workspaceContextItems}
         draft={draft}
         isRunning={Boolean(activeSessionRunId)}
+        onCreateDecision={createDecisionContextItem}
+        onRemoveContextItem={removeContextItem}
         onDraftChange={setDraft}
         onSubmit={sendMessage}
       />
@@ -1041,6 +1162,7 @@ export function App() {
           onOpenDirectory={openProjectDirectory}
           onOpenFile={openMarkdownPath}
           onSelectFileNode={selectProjectFileNode}
+          onAddToContext={addActiveDocumentToContext}
         />
       )}
     </main>
@@ -1865,14 +1987,22 @@ function LeftNavigation({
 
 function WorkspacePanel({
   activeSession,
+  taskContextItems,
+  workspaceContextItems,
   draft,
   isRunning,
+  onCreateDecision,
+  onRemoveContextItem,
   onDraftChange,
   onSubmit
 }: {
   activeSession?: UiSession;
+  taskContextItems: ContextItem[];
+  workspaceContextItems: ContextItem[];
   draft: string;
   isRunning: boolean;
+  onCreateDecision: () => void;
+  onRemoveContextItem: (item: ContextItem) => void;
   onDraftChange: (draft: string) => void;
   onSubmit: (event: FormEvent) => void;
 }) {
@@ -1886,7 +2016,17 @@ function WorkspacePanel({
         <div className="new-task-stage">
           <NewTaskHero />
           <NewTaskSuggestions onSelectPrompt={onDraftChange} />
-          <ComposerModule draft={draft} isRunning={isRunning} variant="new-task" onDraftChange={onDraftChange} onSubmit={onSubmit} />
+          <ComposerModule
+            draft={draft}
+            isRunning={isRunning}
+            variant="new-task"
+            taskContextItems={taskContextItems}
+            workspaceContextItems={workspaceContextItems}
+            onCreateDecision={onCreateDecision}
+            onRemoveContextItem={onRemoveContextItem}
+            onDraftChange={onDraftChange}
+            onSubmit={onSubmit}
+          />
         </div>
       </section>
     );
@@ -1897,7 +2037,16 @@ function WorkspacePanel({
       <section className="workspace-panel">
         <div className="workspace-inner blank-session-inner">
           <div className="blank-session-canvas" aria-label="Empty conversation" />
-          <ComposerModule draft={draft} isRunning={isRunning} onDraftChange={onDraftChange} onSubmit={onSubmit} />
+          <ComposerModule
+            draft={draft}
+            isRunning={isRunning}
+            taskContextItems={taskContextItems}
+            workspaceContextItems={workspaceContextItems}
+            onCreateDecision={onCreateDecision}
+            onRemoveContextItem={onRemoveContextItem}
+            onDraftChange={onDraftChange}
+            onSubmit={onSubmit}
+          />
         </div>
       </section>
     );
@@ -1907,11 +2056,151 @@ function WorkspacePanel({
       <section className="workspace-panel">
         <div className="workspace-inner">
           <ConversationTimeline messages={messages} />
-          <ComposerModule draft={draft} isRunning={isRunning} onDraftChange={onDraftChange} onSubmit={onSubmit} />
+          <ComposerModule
+            draft={draft}
+            isRunning={isRunning}
+            taskContextItems={taskContextItems}
+            workspaceContextItems={workspaceContextItems}
+            onCreateDecision={onCreateDecision}
+            onRemoveContextItem={onRemoveContextItem}
+            onDraftChange={onDraftChange}
+            onSubmit={onSubmit}
+          />
         </div>
       </section>
     );
   }
+
+function ContextFeed({
+  items,
+  scope,
+  onScopeChange,
+  onClose,
+  onRemoveItem,
+  onCreateDecision
+}: {
+  items: ContextItem[];
+  scope: 'task' | 'all';
+  onScopeChange: (scope: 'task' | 'all') => void;
+  onClose?: () => void;
+  onRemoveItem: (item: ContextItem) => void;
+  onCreateDecision: () => void;
+}) {
+  return (
+    <section className="context-feed" aria-label="Workspace Context Feed">
+      <header>
+        <div className="context-feed-heading">
+          <strong>Context Feed</strong>
+          <span>{scope === 'task' ? '当前任务上下文' : '当前 Workspace 全部上下文'}</span>
+        </div>
+        <div className="context-feed-scope" role="group" aria-label="Context Feed 范围">
+          <button type="button" className={scope === 'task' ? 'active' : ''} onClick={() => onScopeChange('task')}>
+            Task
+          </button>
+          <button type="button" className={scope === 'all' ? 'active' : ''} onClick={() => onScopeChange('all')}>
+            Workspace
+          </button>
+        </div>
+        <div className="context-feed-actions">
+          <button type="button" onClick={onCreateDecision} title="记录决策" aria-label="记录决策">
+            <ListChecks size={14} />
+          </button>
+          {onClose && (
+            <button type="button" onClick={onClose} title="关闭 Context Feed" aria-label="关闭 Context Feed">
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </header>
+      {items.length > 0 ? (
+        <div className="context-feed-list">
+          {items.map((item) => (
+            <article key={item.id} className={`context-feed-item ${item.type}`}>
+              <span>{formatContextType(item.type)}</span>
+              <p>{item.summary}</p>
+              <button type="button" className="context-feed-remove" onClick={() => onRemoveItem(item)} title="从 Context 移除" aria-label="从 Context 移除">
+                <Trash2 size={13} />
+              </button>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <p className="context-feed-empty">当前任务还没有沉淀上下文。</p>
+      )}
+    </section>
+  );
+}
+
+function formatContextType(type: ContextItem['type']) {
+  const labels: Record<ContextItem['type'], string> = {
+    task: 'Task',
+    message: 'Message',
+    agent_output: 'Agent',
+    document: 'Document',
+    decision: 'Decision',
+    file_ref: 'File',
+    summary: 'Summary',
+    notification: 'Notice'
+  };
+  return labels[type];
+}
+
+function ContextComposerControl({
+  isOpen,
+  count,
+  scope,
+  taskItems,
+  workspaceItems,
+  onToggle,
+  onScopeChange,
+  onRemoveItem,
+  onCreateDecision
+}: {
+  isOpen: boolean;
+  count: number;
+  scope: 'task' | 'all';
+  taskItems: ContextItem[];
+  workspaceItems: ContextItem[];
+  onToggle: () => void;
+  onScopeChange: (scope: 'task' | 'all') => void;
+  onRemoveItem: (item: ContextItem) => void;
+  onCreateDecision: () => void;
+}) {
+  const visibleItems = scope === 'task' ? taskItems : workspaceItems;
+
+  return (
+    <div className="composer-context-control">
+      {isOpen && (
+        <>
+          <button className="composer-context-backdrop" type="button" aria-label="关闭 Context Feed" onClick={onToggle} />
+          <div className="composer-context-popover">
+            <ContextFeed
+              items={visibleItems}
+              scope={scope}
+              onScopeChange={onScopeChange}
+              onClose={onToggle}
+              onRemoveItem={onRemoveItem}
+              onCreateDecision={onCreateDecision}
+            />
+          </div>
+        </>
+      )}
+      <button className={`popover-pill context-stat-pill ${isOpen ? 'active' : ''}`} type="button" onClick={onToggle} aria-label="打开 Context Feed">
+        <ListChecks size={12} />
+        <span>Context</span>
+        <RollingCount value={count} />
+      </button>
+    </div>
+  );
+}
+
+function RollingCount({ value }: { value: number }) {
+  return (
+    <span className="context-rolling-count" aria-label={`${value} 条 Context`}>
+      <span key={value}>{value}</span>
+    </span>
+  );
+}
 
 function NewTaskHero() {
   return (
@@ -2059,12 +2348,20 @@ function ComposerModule({
   draft,
   isRunning,
   variant = 'default',
+  taskContextItems,
+  workspaceContextItems,
+  onCreateDecision,
+  onRemoveContextItem,
   onDraftChange,
   onSubmit
 }: {
   draft: string;
   isRunning: boolean;
   variant?: 'default' | 'new-task';
+  taskContextItems: ContextItem[];
+  workspaceContextItems: ContextItem[];
+  onCreateDecision: () => void;
+  onRemoveContextItem: (item: ContextItem) => void;
   onDraftChange: (draft: string) => void;
   onSubmit: (event: FormEvent) => void;
 }) {
@@ -2072,6 +2369,8 @@ function ComposerModule({
   const [cursorPosition, setCursorPosition] = useState(0);
   const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
   const [dismissedSlashStart, setDismissedSlashStart] = useState<number | null>(null);
+  const [contextFeedOpen, setContextFeedOpen] = useState(false);
+  const [contextFeedScope, setContextFeedScope] = useState<'task' | 'all'>('task');
   const placeholder =
     variant === 'new-task'
       ? '向新会话发送消息，支持引用文件、选择模型、切换模式与思考强度。'
@@ -2161,8 +2460,18 @@ function ComposerModule({
       <div className="composer-popover-controls">
         <PopoverPill icon={Bot} label={variant === 'new-task' ? 'Claude Code · 选择模型' : 'Claude Code'} strong />
         <PopoverPill icon={Paperclip} label="附件" />
-        <PopoverPill icon={ListChecks} label="计划/智能体" />
         <PopoverPill icon={Brain} label="思考 Med" />
+        <ContextComposerControl
+          isOpen={contextFeedOpen}
+          count={contextFeedScope === 'task' ? taskContextItems.length : workspaceContextItems.length}
+          scope={contextFeedScope}
+          taskItems={taskContextItems}
+          workspaceItems={workspaceContextItems}
+          onToggle={() => setContextFeedOpen((open) => !open)}
+          onScopeChange={setContextFeedScope}
+          onRemoveItem={onRemoveContextItem}
+          onCreateDecision={onCreateDecision}
+        />
         <span className="composer-control-spacer" />
         <button className="composer-send-button" aria-label="Send message" disabled={isRunning || !draft.trim()}>
           {isRunning ? <Loader2 size={15} className="spin" /> : <Send size={15} />}
