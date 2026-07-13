@@ -265,7 +265,16 @@ function registerIpcHandlers() {
     return { canceled: false, ...markdownDocumentService.read(documentPath) };
   };
   const readMarkdownDocument = (_: Electron.IpcMainInvokeEvent, request: ReadMarkdownDocumentRequest) => {
-    return markdownDocumentService.read(workspaceService.resolveDocumentPath(request.workspaceId, request.path));
+    try {
+      return markdownDocumentService.read(workspaceService.resolveDocumentPath(request.workspaceId, request.path));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Markdown document is not accessible.';
+      return {
+        path: request.path,
+        title: path.basename(request.path),
+        markdown: `> Splitspace 无法读取该文档。\n>\n> ${message}`
+      };
+    }
   };
   ipcMain.handle('splitspace:markdown:open', openMarkdownDocument);
   ipcMain.handle('splitspace:markdown:read', readMarkdownDocument);
