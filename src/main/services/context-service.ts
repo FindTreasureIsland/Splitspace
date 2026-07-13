@@ -107,6 +107,16 @@ export class ContextService {
     return true;
   }
 
+  deleteByTaskId(taskId: string) {
+    const before = this.items.length;
+    this.items = this.items.filter((item) => item.payload.taskId !== taskId && item.sourceId !== taskId);
+    const deletedCount = before - this.items.length;
+    if (deletedCount > 0) {
+      this.writeStore();
+    }
+    return deletedCount;
+  }
+
   private readStore(seedItems: ContextItem[]) {
     try {
       const rawValue = readFileSync(this.storePath, 'utf8');

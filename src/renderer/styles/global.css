@@ -3373,7 +3373,7 @@ button {
 .composer-context-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 39;
+  z-index: 1000;
   border: 0;
   background: rgb(28 25 23 / 18%);
   backdrop-filter: blur(8px);
@@ -3385,7 +3385,7 @@ button {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  z-index: 40;
+  z-index: 1001;
   width: min(720px, calc(100vw - 80px));
   max-height: calc(100vh - 100px);
 }

@@ -276,6 +276,7 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:context:getItem', (_, id: string) => contextService.getItem(id));
   ipcMain.handle('splitspace:context:createItem', (_, request: CreateContextItemRequest) => contextService.createItem(request));
   ipcMain.handle('splitspace:context:deleteItem', (_, id: string) => contextService.deleteItem(id));
+  ipcMain.handle('splitspace:context:deleteByTaskId', (_, taskId: string) => contextService.deleteByTaskId(taskId));
 
   ipcMain.handle('splitspace:inbox:listItems', (_, request?: ListInboxItemsRequest) => inboxService.listItems(request));
   ipcMain.handle('splitspace:inbox:updateStatus', (_, request: UpdateInboxItemStatusRequest) => inboxService.updateStatus(request));

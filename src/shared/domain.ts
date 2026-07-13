@@ -421,6 +421,7 @@ export interface SplitspaceApi {
     getItem: (id: string) => Promise<ContextItem | null>;
     createItem: (request: CreateContextItemRequest) => Promise<ContextItem>;
     deleteItem: (id: string) => Promise<boolean>;
+    deleteByTaskId: (taskId: string) => Promise<number>;
   };
   inbox: {
     listItems: (request?: ListInboxItemsRequest) => Promise<InboxItem[]>;

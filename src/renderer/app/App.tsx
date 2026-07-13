@@ -569,7 +569,12 @@ export function App() {
   };
 
   const deleteSession = (sessionId: string) => {
+    const sessionToDelete = sessions.find((session) => session.id === sessionId);
     const fallbackId = openSessionTabIds.find((id) => id !== sessionId) ?? sessions.find((session) => session.id !== sessionId)?.id ?? '';
+    if (sessionToDelete?.taskId) {
+      void window.splitspace?.context?.deleteByTaskId(sessionToDelete.taskId);
+      setContextItems((current) => current.filter((item) => item.payload.taskId !== sessionToDelete.taskId && item.sourceId !== sessionToDelete.taskId));
+    }
     setSessions((current) => current.filter((session) => session.id !== sessionId));
     setOpenSessionTabIds((current) => {
       const next = current.filter((id) => id !== sessionId);
