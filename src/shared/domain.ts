@@ -87,6 +87,7 @@ export interface Message {
   content: string;
   status: 'complete' | 'streaming' | 'error';
   createdAt: string;
+  taskRunId?: string;
   contextRefs?: ContextRef[];
 }
 
@@ -123,6 +124,60 @@ export interface TaskRun {
   startedAt: string;
   endedAt?: string;
   exitCode?: number | null;
+  inputContextItemIds?: string[];
+  outputContextItemId?: string;
+  output?: string;
+  error?: string;
+}
+
+export interface ListTasksRequest {
+  workspaceId?: string;
+  status?: TaskStatus;
+}
+
+export interface CreateTaskRequest {
+  workspaceId: string;
+  title: string;
+  goal: string;
+  runtimeProfileId: string;
+  createdBy: string;
+  status?: TaskStatus;
+  participantUserIds?: string[];
+  expectedOutput?: string;
+  contextRefs?: ContextRef[];
+}
+
+export interface UpdateTaskRequest {
+  id: string;
+  title?: string;
+  goal?: string;
+  status?: TaskStatus;
+  runtimeProfileId?: string;
+  participantUserIds?: string[];
+  expectedOutput?: string;
+  contextRefs?: ContextRef[];
+}
+
+export interface ListTaskRunsRequest {
+  taskId?: string;
+  status?: TaskRunStatus;
+}
+
+export interface CreateTaskRunRequest {
+  taskId: string;
+  runtimeProfileId: string;
+  inputContextItemIds?: string[];
+}
+
+export interface UpdateTaskRunRequest {
+  id: string;
+  status?: TaskRunStatus;
+  endedAt?: string;
+  exitCode?: number | null;
+  inputContextItemIds?: string[];
+  outputContextItemId?: string;
+  output?: string;
+  error?: string;
 }
 
 export interface ContextItem {
@@ -243,6 +298,8 @@ export interface ClaudeChatMessage {
 
 export interface ClaudeSendRequest {
   runId?: string;
+  taskId?: string;
+  taskRunId?: string;
   claudeSessionId?: string;
   continueSession?: boolean;
   permissionMode?: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions' | 'dontAsk';
@@ -256,10 +313,12 @@ export interface ClaudeSendRequest {
 
 export interface ClaudeSendResponse {
   runId: string;
+  taskRunId?: string;
 }
 
 export interface ClaudeStreamEvent {
   runId: string;
+  taskRunId?: string;
   type: 'started' | 'turn_started' | 'chunk' | 'status' | 'tool_started' | 'tool_completed' | 'done' | 'error';
   claudeSessionId?: string;
   text?: string;
@@ -324,10 +383,23 @@ export interface SplitspaceApi {
     createFromDirectory: () => Promise<CreateWorkspaceFromDirectoryResult>;
     setActive: (workspaceId: string) => Promise<SplitspaceSnapshot>;
     updateSettings: (request: UpdateWorkspaceSettingsRequest) => Promise<Workspace | null>;
+    delete: (workspaceId: string) => Promise<SplitspaceSnapshot>;
   };
   sessions: {
     getState: () => Promise<PersistedSessionState | null>;
     saveState: (state: PersistedSessionState) => Promise<void>;
+  };
+  tasks: {
+    list: (request?: ListTasksRequest) => Promise<Task[]>;
+    get: (id: string) => Promise<Task | null>;
+    create: (request: CreateTaskRequest) => Promise<Task>;
+    update: (request: UpdateTaskRequest) => Promise<Task | null>;
+  };
+  taskRuns: {
+    list: (request?: ListTaskRunsRequest) => Promise<TaskRun[]>;
+    get: (id: string) => Promise<TaskRun | null>;
+    create: (request: CreateTaskRunRequest) => Promise<TaskRun>;
+    update: (request: UpdateTaskRunRequest) => Promise<TaskRun | null>;
   };
   runtimes: {
     sendClaudeMessage: (request: ClaudeSendRequest) => Promise<ClaudeSendResponse>;

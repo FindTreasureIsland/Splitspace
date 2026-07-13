@@ -5,10 +5,14 @@ import type {
   ClaudeStreamEvent,
   ContextItem,
   CreateContextItemRequest,
+  CreateTaskRequest,
+  CreateTaskRunRequest,
   CreateWorkspaceFromDirectoryResult,
   InboxItem,
   ListContextItemsRequest,
   ListInboxItemsRequest,
+  ListTaskRunsRequest,
+  ListTasksRequest,
   OpenMarkdownDocumentResult,
   PersistedSessionState,
   ReadMarkdownDocumentRequest,
@@ -22,7 +26,11 @@ import type {
   TerminalOutputEvent,
   TerminalResizeRequest,
   TerminalWriteRequest,
+  Task,
+  TaskRun,
   UpdateInboxItemStatusRequest,
+  UpdateTaskRequest,
+  UpdateTaskRunRequest,
   UpdateWorkspaceSettingsRequest,
   Workspace
 } from '../shared/domain.js';
@@ -31,12 +39,27 @@ const workspaces: SplitspaceApi['workspaces'] = {
   getSnapshot: () => ipcRenderer.invoke('splitspace:workspaces:getSnapshot') as Promise<SplitspaceSnapshot>,
   createFromDirectory: () => ipcRenderer.invoke('splitspace:workspaces:createFromDirectory') as Promise<CreateWorkspaceFromDirectoryResult>,
   setActive: (workspaceId: string) => ipcRenderer.invoke('splitspace:workspaces:setActive', workspaceId) as Promise<SplitspaceSnapshot>,
-  updateSettings: (request: UpdateWorkspaceSettingsRequest) => ipcRenderer.invoke('splitspace:workspaces:updateSettings', request) as Promise<Workspace | null>
+  updateSettings: (request: UpdateWorkspaceSettingsRequest) => ipcRenderer.invoke('splitspace:workspaces:updateSettings', request) as Promise<Workspace | null>,
+  delete: (workspaceId: string) => ipcRenderer.invoke('splitspace:workspaces:delete', workspaceId) as Promise<SplitspaceSnapshot>
 };
 
 const sessions: SplitspaceApi['sessions'] = {
   getState: () => ipcRenderer.invoke('splitspace:sessions:getState') as Promise<PersistedSessionState | null>,
   saveState: (state: PersistedSessionState) => ipcRenderer.invoke('splitspace:sessions:saveState', state) as Promise<void>
+};
+
+const tasks: SplitspaceApi['tasks'] = {
+  list: (request?: ListTasksRequest) => ipcRenderer.invoke('splitspace:tasks:list', request) as Promise<Task[]>,
+  get: (id: string) => ipcRenderer.invoke('splitspace:tasks:get', id) as Promise<Task | null>,
+  create: (request: CreateTaskRequest) => ipcRenderer.invoke('splitspace:tasks:create', request) as Promise<Task>,
+  update: (request: UpdateTaskRequest) => ipcRenderer.invoke('splitspace:tasks:update', request) as Promise<Task | null>
+};
+
+const taskRuns: SplitspaceApi['taskRuns'] = {
+  list: (request?: ListTaskRunsRequest) => ipcRenderer.invoke('splitspace:taskRuns:list', request) as Promise<TaskRun[]>,
+  get: (id: string) => ipcRenderer.invoke('splitspace:taskRuns:get', id) as Promise<TaskRun | null>,
+  create: (request: CreateTaskRunRequest) => ipcRenderer.invoke('splitspace:taskRuns:create', request) as Promise<TaskRun>,
+  update: (request: UpdateTaskRunRequest) => ipcRenderer.invoke('splitspace:taskRuns:update', request) as Promise<TaskRun | null>
 };
 
 const runtimes: SplitspaceApi['runtimes'] = {
@@ -86,6 +109,8 @@ const sync: SplitspaceApi['sync'] = {
 const api: SplitspaceApi = {
   workspaces,
   sessions,
+  tasks,
+  taskRuns,
   runtimes,
   terminal,
   documents,

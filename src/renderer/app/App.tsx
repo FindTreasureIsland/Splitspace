@@ -21,7 +21,6 @@ import {
   MessageSquarePlus,
   Minimize2,
   Paperclip,
-  Pencil,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -32,6 +31,7 @@ import {
   Send,
   Settings,
   SquareTerminal,
+  Trash2,
   Workflow,
   X,
   Bot,
@@ -61,12 +61,15 @@ type UiMessage = {
   role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   status: 'complete' | 'streaming' | 'error';
+  taskRunId?: string;
   blocks?: UiMessageBlock[];
 };
 
 type UiSession = {
   id: string;
   workspaceId: string;
+  taskId?: string;
+  activeTaskRunId?: string;
   projectLabel?: string;
   kind?: 'task' | 'inbox';
   engineProfileId?: string;
@@ -472,23 +475,27 @@ export function App() {
 
           const messages = [...session.messages];
           const target = messages[messageIndex];
+          const sessionWithTaskRun = event.taskRunId ? { ...session, activeTaskRunId: event.taskRunId } : session;
           if (event.type === 'started') {
-            return { ...session, claudeSessionId: event.claudeSessionId ?? session.claudeSessionId, status: 'running', messages };
+            messages[messageIndex] = { ...target, taskRunId: event.taskRunId ?? target.taskRunId };
+            return { ...sessionWithTaskRun, claudeSessionId: event.claudeSessionId ?? session.claudeSessionId, status: 'running', messages };
           }
           if (event.type === 'turn_started') {
-            return { ...session, status: 'running', messages };
+            messages[messageIndex] = { ...target, taskRunId: event.taskRunId ?? target.taskRunId };
+            return { ...sessionWithTaskRun, status: 'running', messages };
           }
           if (event.type === 'chunk' || event.type === 'status' || event.type === 'tool_started' || event.type === 'tool_completed') {
-            messages[messageIndex] = appendClaudeEventBlock(target, event);
-            return { ...session, status: 'running', messages };
+            messages[messageIndex] = { ...appendClaudeEventBlock(target, event), taskRunId: event.taskRunId ?? target.taskRunId };
+            return { ...sessionWithTaskRun, status: 'running', messages };
           }
           if (event.type === 'done') {
-            messages[messageIndex] = { ...target, status: 'complete' };
-            return { ...session, status: 'idle', updatedAt: '刚刚', messages };
+            messages[messageIndex] = { ...target, taskRunId: event.taskRunId ?? target.taskRunId, status: 'complete' };
+            return { ...sessionWithTaskRun, status: 'idle', updatedAt: '刚刚', messages };
           }
 
           messages[messageIndex] = {
             ...target,
+            taskRunId: event.taskRunId ?? target.taskRunId,
             role: 'error',
             status: 'error',
             content: event.error || 'Claude Code 调用失败。'
@@ -704,16 +711,29 @@ export function App() {
     window.addEventListener('mouseup', handleMouseUp);
   };
 
-  const createTask = (workspaceId = activeWorkspace?.id ?? 'workspace-splitspace') => {
+  const createTask = async (workspaceId = activeWorkspace?.id ?? 'workspace-splitspace') => {
     const targetWorkspace = snapshot.workspaces.find((workspace) => workspace.id === workspaceId) ?? activeWorkspace;
+    const engineProfileId = targetWorkspace?.settings?.defaultRuntimeProfileId ?? activeSession?.engineProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex';
+    const title = `新任务 ${sessions.length + 1}`;
+    const task = window.splitspace?.tasks
+      ? await window.splitspace.tasks.create({
+          workspaceId,
+          title,
+          goal: '等待用户输入任务说明。',
+          runtimeProfileId: engineProfileId,
+          createdBy: 'local-user',
+          status: 'draft'
+        })
+      : null;
     const newSession: UiSession = {
       id: `session-${Date.now()}`,
       workspaceId: workspaceId,
+      taskId: task?.id ?? `task-local-${Date.now()}`,
       projectLabel: targetWorkspace?.name ?? 'Splitspace',
-      title: `新任务 ${sessions.length + 1}`,
+      title,
       updatedAt: '刚刚',
       status: 'idle',
-      engineProfileId: targetWorkspace?.settings?.defaultRuntimeProfileId ?? activeSession?.engineProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex',
+      engineProfileId,
       isNewTask: true,
       messages: []
     };
@@ -767,6 +787,28 @@ export function App() {
     setSessions((current) => current.map((session) => (session.workspaceId === workspaceId ? { ...session, projectLabel: workspace.name } : session)));
   };
 
+  const deleteWorkspace = async (workspaceId: string) => {
+    if (!window.splitspace?.workspaces?.delete) {
+      return;
+    }
+
+    const nextSnapshot = await window.splitspace.workspaces.delete(workspaceId);
+    const nextSessions = sessions.filter((session) => session.workspaceId !== workspaceId);
+    const fallbackSessionId = nextSessions.find((session) => session.id !== inboxSessionId)?.id ?? '';
+
+    setSnapshot(nextSnapshot);
+    setInboxItems(nextSnapshot.inboxItems ?? []);
+    setSessions(nextSessions);
+    setOpenSessionTabIds((current) => {
+      const nextOpenIds = current.filter((id) => nextSessions.some((session) => session.id === id));
+      return nextOpenIds.length > 0 || !fallbackSessionId ? nextOpenIds : [fallbackSessionId];
+    });
+    if (activeSessionId && !nextSessions.some((session) => session.id === activeSessionId)) {
+      setActiveSessionId(fallbackSessionId);
+    }
+    setProjectDirectoryPath('');
+  };
+
   const openInboxSession = () => {
     const inboxSession = createInboxSession(visibleInboxItems);
     setSessions((current) => {
@@ -802,6 +844,8 @@ export function App() {
     };
     const shouldUsePromptAsTitle = Boolean(activeSession.isNewTask && activeSession.messages.length === 0);
     const nextSessionTitle = shouldUsePromptAsTitle ? createTaskTitleFromPrompt(prompt) : activeSession.title;
+    const sessionWorkspace = snapshot.workspaces.find((workspace) => workspace.id === activeSession.workspaceId) ?? activeWorkspace;
+    const runtimeProfileId = activeSession.engineProfileId ?? sessionWorkspace?.settings?.defaultRuntimeProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex';
 
     if (activeSession.kind === 'inbox') {
       const agentMessage: UiMessage = {
@@ -826,12 +870,32 @@ export function App() {
       return;
     }
 
+    let taskId = activeSession.taskId;
+    if (window.splitspace?.tasks) {
+      if (taskId) {
+        await window.splitspace.tasks.update({ id: taskId, title: nextSessionTitle, goal: prompt, status: 'running', runtimeProfileId });
+      } else {
+        const task = await window.splitspace.tasks.create({
+          workspaceId: activeSession.workspaceId,
+          title: nextSessionTitle,
+          goal: prompt,
+          runtimeProfileId,
+          createdBy: 'local-user',
+          status: 'running'
+        });
+        taskId = task.id;
+      }
+    }
+
+    taskId = taskId ?? `task-local-${Date.now()}`;
+
     setDraft('');
     setSessions((current) =>
       current.map((session) =>
         session.id === activeSession.id
           ? {
               ...session,
+              taskId,
               title: nextSessionTitle,
               status: 'running',
               updatedAt: '刚刚',
@@ -847,8 +911,9 @@ export function App() {
         claudeSessionId: activeSession.claudeSessionId,
         continueSession: Boolean(activeSession.claudeSessionId),
         permissionMode: 'acceptEdits',
+        taskId,
         prompt,
-        workspacePath: activeWorkspace?.rootPath ?? '/Users/crio/Documents/GitHub/Splitspace',
+        workspacePath: sessionWorkspace?.rootPath ?? '/Users/crio/Documents/GitHub/Splitspace',
         sessionTitle: nextSessionTitle,
         history: toClaudeHistory(activeSession.messages)
       });
@@ -858,6 +923,17 @@ export function App() {
       }
 
       setActiveRunIds((current) => ({ ...current, [activeSession.id]: response.runId }));
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === activeSession.id
+            ? {
+                ...session,
+                activeTaskRunId: response.taskRunId,
+                messages: session.messages.map((message) => (message.id === assistantMessage.id ? { ...message, taskRunId: response.taskRunId } : message))
+              }
+            : session
+        )
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Claude Code 调用失败。';
       setActiveRunIds((current) => {
@@ -928,6 +1004,7 @@ export function App() {
           onCreateWorkspace={createWorkspace}
           onSelectWorkspace={selectWorkspace}
           onRenameWorkspace={renameWorkspace}
+          onDeleteWorkspace={deleteWorkspace}
           onSelectSession={openSession}
           onDeleteSession={deleteSession}
         />
@@ -983,7 +1060,8 @@ function mapSessions(sourceSessions: Session[]): UiSession[] {
       id: message.id,
       role: message.role,
       content: message.content,
-      status: message.status
+      status: message.status,
+      taskRunId: message.taskRunId
     }))
   }));
 }
@@ -1105,6 +1183,8 @@ function normalizePersistedSessionState(parsed: Partial<PersistedSessionState> |
   const sessions = parsed.sessions.filter(isPersistedUiSession).map((session) => ({
     ...session,
     workspaceId: session.workspaceId ?? resolveWorkspaceIdFromLabel(session.projectLabel),
+    taskId: typeof session.taskId === 'string' ? session.taskId : undefined,
+    activeTaskRunId: typeof session.activeTaskRunId === 'string' ? session.activeTaskRunId : undefined,
     projectLabel: session.projectLabel ?? 'Splitspace',
     engineProfileId: session.engineProfileId ?? 'engine-codex',
     status: session.status === 'running' ? 'idle' : session.status,
@@ -1421,6 +1501,7 @@ function TitleBar({
               key={tab.id}
               type="button"
               onClick={() => onSelectSessionTab(tab.id)}
+              onDoubleClick={() => onCloseSessionTab(tab.id)}
             >
               {tab.status === 'running' ? (
                 <Loader2 size={13} className="spin" />
@@ -1438,6 +1519,7 @@ function TitleBar({
                   event.stopPropagation();
                   onCloseSessionTab(tab.id);
                 }}
+                onDoubleClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
@@ -1531,6 +1613,7 @@ function LeftNavigation({
   onCreateWorkspace,
   onSelectWorkspace,
   onRenameWorkspace,
+  onDeleteWorkspace,
   onSelectSession,
   onDeleteSession
 }: {
@@ -1549,6 +1632,7 @@ function LeftNavigation({
   onCreateWorkspace: () => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onRenameWorkspace: (workspaceId: string, name: string) => void;
+  onDeleteWorkspace: (workspaceId: string) => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
 }) {
@@ -1596,6 +1680,31 @@ function LeftNavigation({
     }
     onRenameWorkspace(workspace.id, name);
     cancelEditingWorkspace();
+  };
+
+  const confirmDeleteWorkspace = (workspace: Workspace) => {
+    if (workspaces.length <= 1) {
+      window.alert('至少需要保留一个 Workspace。');
+      return;
+    }
+
+    const confirmed = window.confirm(
+      [
+        `确认从 Splitspace 中删除 Workspace「${workspace.name}」？`,
+        '',
+        '本操作不会删除本地文件或本地目录。',
+        `本地目录仍会保留：${workspace.rootPath}`,
+        '',
+        '本操作会从 Splitspace 中删除该 Workspace 下的任务会话，以及与这些任务关联的上下文信息。',
+        '',
+        '请确认是否继续。'
+      ].join('\n')
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    onDeleteWorkspace(workspace.id);
   };
 
   useEffect(() => {
@@ -1711,8 +1820,8 @@ function LeftNavigation({
                     </button>
                   )}
                   <div className="project-row-actions" aria-label={`${workspace.name} actions`}>
-                    <button type="button" aria-label={`Rename ${workspace.name}`} title="重命名空间" onClick={() => startEditingWorkspace(workspace)}>
-                      <Pencil size={13} />
+                    <button type="button" aria-label={`Delete ${workspace.name}`} title="移除 Workspace" onClick={() => confirmDeleteWorkspace(workspace)}>
+                      <Trash2 size={13} />
                     </button>
                     <button type="button" aria-label={`Add task to ${workspace.name}`} title="增加任务" onClick={() => onCreateTask(workspace.id)}>
                       <MessageSquarePlus size={13} />

@@ -7,6 +7,7 @@ interface WorkspaceStoreState {
   version: 1;
   activeWorkspaceId: string;
   workspaces: Workspace[];
+  deletedWorkspaceIds: string[];
 }
 
 export class WorkspaceService {
@@ -91,6 +92,28 @@ export class WorkspaceService {
     return workspace;
   }
 
+  deleteWorkspace(workspaceId: string) {
+    const workspaceIndex = this.state.workspaces.findIndex((workspace) => workspace.id === workspaceId);
+    if (workspaceIndex === -1) {
+      throw new Error(`Workspace not found: ${workspaceId}`);
+    }
+
+    if (this.state.workspaces.length <= 1) {
+      throw new Error('At least one workspace must remain registered in Splitspace.');
+    }
+
+    const [deletedWorkspace] = this.state.workspaces.splice(workspaceIndex, 1);
+    if (!this.state.deletedWorkspaceIds.includes(workspaceId)) {
+      this.state.deletedWorkspaceIds.push(workspaceId);
+    }
+    if (this.state.activeWorkspaceId === workspaceId) {
+      this.state.activeWorkspaceId = this.state.workspaces[Math.max(0, workspaceIndex - 1)]?.id ?? this.state.workspaces[0]?.id ?? '';
+    }
+
+    this.writeStore();
+    return deletedWorkspace;
+  }
+
   resolveWorkspacePath(workspaceId: string) {
     const workspace = this.findWorkspace(workspaceId);
     if (!workspace) {
@@ -128,8 +151,9 @@ export class WorkspaceService {
     try {
       const rawValue = readFileSync(this.storePath, 'utf8');
       const parsed = JSON.parse(rawValue) as Partial<WorkspaceStoreState>;
+      const deletedWorkspaceIds = Array.isArray(parsed.deletedWorkspaceIds) ? parsed.deletedWorkspaceIds.filter((id): id is string => typeof id === 'string') : [];
       const persistedWorkspaces = Array.isArray(parsed.workspaces) ? parsed.workspaces.filter(isWorkspaceLike).filter(isUserWorkspace).map(normalizeWorkspace) : [];
-      const seedDefaults = seedWorkspaces.filter(isUserWorkspace).map(normalizeWorkspace);
+      const seedDefaults = seedWorkspaces.filter(isUserWorkspace).filter((workspace) => !deletedWorkspaceIds.includes(workspace.id)).map(normalizeWorkspace);
       const workspaces = mergeSeedAndPersistedWorkspaces(seedDefaults, persistedWorkspaces);
       const activeWorkspaceId = typeof parsed.activeWorkspaceId === 'string' && workspaces.some((workspace) => workspace.id === parsed.activeWorkspaceId)
         ? parsed.activeWorkspaceId
@@ -138,7 +162,7 @@ export class WorkspaceService {
           : workspaces[0]?.id ?? '';
 
       if (workspaces.length > 0) {
-        return { version: 1, activeWorkspaceId, workspaces };
+        return { version: 1, activeWorkspaceId, workspaces, deletedWorkspaceIds };
       }
     } catch {
       // Fall through to seed data.
@@ -148,7 +172,7 @@ export class WorkspaceService {
     const activeWorkspaceId = seedActiveWorkspaceId && workspaces.some((workspace) => workspace.id === seedActiveWorkspaceId)
       ? seedActiveWorkspaceId
       : workspaces[0]?.id ?? '';
-    return { version: 1, activeWorkspaceId, workspaces };
+    return { version: 1, activeWorkspaceId, workspaces, deletedWorkspaceIds: [] };
   }
 
   private writeStore() {

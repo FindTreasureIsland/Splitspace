@@ -84,7 +84,7 @@ Server Pi Agent 读取团队共享 Context
 |---|---|---|---|---|
 | Phase 0 | 架构冻结与任务拆分 | ✅ 已完成 | 锁定 MVP 数据模型、IPC、Server API 草案 | `docs/architecture/splitspace-mvp-phase0-foundation.md` |
 | Phase 1 | 本地 Workspace 持久化 | ✅ 已完成 | 去除关键路径 fixture 依赖，支持真实 Workspace 创建和恢复 | 本地 Workspace store、创建/切换 API、路径边界校验、snapshot 恢复 |
-| Phase 2 | Task 执行闭环 | 🟡 部分完成 | 让 Task 成为 Agent Runtime 的执行入口 | Task 创建、TaskRun、Runtime output、错误状态 |
+| Phase 2 | Task 执行闭环 | ✅ 已完成 | 让 Task 成为 Agent Runtime 的执行入口 | Task 创建、TaskRun、Runtime output、错误状态 |
 | Phase 3 | Context 沉淀管线 | 🟡 部分完成 | 把人和 Agent 的工作过程写入 ContextItem | Context Feed、ContextRef、Document to Context |
 | Phase 4 | Context Sync 最小版 | 🟡 部分完成 | 支持团队共享 Workspace Context | Outbox、push/pull、Server append-only API |
 | Phase 5 | Server Pi Agent 与 Inbox | 🟡 部分完成 | 服务端基于 Context 生成摘要和推送 | Summary / QA、Inbox push、状态回写 |
@@ -149,12 +149,12 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 
 | 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
 |---|---|---|---|---|
-| P0-2.1 | 新增 Task service | ⏳ 未开始 | Main | 支持 create/list/get/update Task |
-| P0-2.2 | 新增 TaskRun service | ⏳ 未开始 | Main | 每次 Runtime 执行生成 TaskRun |
-| P0-2.3 | 拆分 UI Session 与 Task | 🟡 部分完成 | Renderer | UI 已有“新任务”会话形态，但底层仍是 `UiSession`，未绑定真实 `TaskId` |
-| P0-2.4 | Runtime 执行绑定 TaskRun | ⏳ 未开始 | Main | Runtime output、exit、error 写入 TaskRun |
-| P0-2.5 | Task 状态流转 | 🟡 部分完成 | Main + Renderer | 会话已有 running/error 展示，未落到 Task / TaskRun 状态机 |
-| P0-2.6 | Agent Runtime 错误处理 | 🟡 部分完成 | Main + Renderer | Claude 调用失败可显示错误，但尚未写入 TaskRun / Context |
+| P0-2.1 | 新增 Task service | ✅ 已完成 | Main | `TaskService` 已支持 create/list/get/update，并使用 `splitspace-tasks.json` 持久化 |
+| P0-2.2 | 新增 TaskRun service | ✅ 已完成 | Main | `TaskRunService` 已支持 create/list/get/update/appendOutput，并使用 `splitspace-task-runs.json` 持久化 |
+| P0-2.3 | 拆分 UI Session 与 Task | ✅ 已完成 | Renderer | `UiSession` 已绑定 `taskId` 和 `activeTaskRunId`，新建任务会话会创建 draft Task |
+| P0-2.4 | Runtime 执行绑定 TaskRun | ✅ 已完成 | Main | `sendClaudeMessage` 已在存在 `taskId` 时创建 TaskRun，并将 chunk/done/error 写入 TaskRun |
+| P0-2.5 | Task 状态流转 | ✅ 已完成 | Main + Renderer | Runtime 执行时 Task 流转为 `running`，成功为 `completed`，失败为 `failed` |
+| P0-2.6 | Agent Runtime 错误处理 | ✅ 已完成 | Main + Renderer | Claude 调用错误会写入 TaskRun `error`，并同步 Task 失败状态 |
 
 ### 7.3 验收场景
 
@@ -162,6 +162,12 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 2. 用户选择本地 Agent Runtime。
 3. Agent 执行后，TaskRun 记录输出、状态和错误。
 4. 任务重新打开后，历史输出仍可查看。
+
+### 7.4 Phase 2 验证
+
+- `npm run typecheck`：通过。
+- `npm run build`：通过，覆盖 Renderer、Main 与 Preload TypeScript 编译。
+- 已知构建提示：Vite chunk size warning，属于打包体积提示，不阻塞 Phase 2 验收。
 
 ## 8. Phase 3：Context 沉淀管线
 
@@ -364,4 +370,3 @@ Server append-only 保存
 3. **Inbox 产生实际价值**：成员不需要翻所有会话，也能知道团队重点和需要自己处理的事情。
 4. **Context 成为共享资产**：另一个成员或另一个 Agent 能继续复用之前的输出，而不是重新问一遍。
 5. **Splitspace 与 ccgui 拉开差异**：不是本地多 Runtime Client，而是 AI-native 团队协作空间。
-
