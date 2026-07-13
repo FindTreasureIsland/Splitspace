@@ -192,12 +192,12 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 
 | 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
 |---|---|---|---|---|
-| P0-3.1 | 完善 Context service | 🟡 部分完成 | Main | 已支持按 `workspaceId`、`taskId`、`type` 查询，但基于内存/fixture，缺少持久化和来源约束 |
-| P0-3.2 | Runtime output 写入 Context | ⏳ 未开始 | Main | Agent 输出自动生成 `agent_output` ContextItem |
-| P0-3.3 | Task 创建写入 Context | ⏳ 未开始 | Main | 新 Task 自动生成 `task` ContextItem |
-| P0-3.4 | Document 加入 Context | ⏳ 未开始 | Renderer + Main | 右侧文档可加入当前 Task Context |
-| P0-3.5 | Context Feed UI | 🟡 部分完成 | Renderer | fixture 中有 Context 数据基础，但尚未形成真实 Context Feed 主界面 |
-| P1-3.6 | Decision 最小记录 | ⏳ 未开始 | Renderer + Main | 用户可新增决策记录，进入 Context |
+| P0-3.1 | 完善 Context service | ✅ 已完成 | Main | `ContextService` 已支持 create/list/get、按 `workspaceId` / `taskId` / `type` 查询，并使用 `splitspace-context-items.json` 持久化 |
+| P0-3.2 | Runtime output 写入 Context | ✅ 已完成 | Main | Agent 执行完成或失败后自动生成 `agent_output` ContextItem，并回写到 TaskRun `outputContextItemId` |
+| P0-3.3 | Task 创建写入 Context | ✅ 已完成 | Main | 新 Task 自动生成 `task` ContextItem，记录目标、状态、Runtime 与创建者 |
+| P0-3.4 | Document 加入 Context | ✅ 已完成 | Renderer + Main | 右侧文档 Footer 提供图标入口，可将当前文档加入当前 Task Context |
+| P0-3.5 | Context Feed UI | ✅ 已完成 | Renderer | 会话区展示当前 Task / Workspace 的 Context Feed，并随 Task、Agent 输出、文档和决策写入刷新 |
+| P1-3.6 | Decision 最小记录 | ✅ 已完成 | Renderer + Main | Context Feed 支持最小决策记录入口，用户可新增 `decision` ContextItem |
 
 ### 8.4 验收场景
 
@@ -205,6 +205,12 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 2. Agent 执行后，Context Feed 出现 Agent Output ContextItem。
 3. 从右侧文档加入 Context 后，Task 能引用该文档。
 4. 重启应用后 Context 仍存在。
+
+### 8.5 Phase 3 验证
+
+- `npm run typecheck`：通过。
+- `npm run build`：通过，覆盖 Renderer、Main 与 Preload TypeScript 编译。
+- 已知构建提示：Vite chunk size warning，属于打包体积提示，不阻塞 Phase 3 验收。
 
 ## 9. Phase 4：Context Sync 最小版
 

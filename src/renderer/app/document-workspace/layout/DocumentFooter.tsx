@@ -1,4 +1,4 @@
-import { Copy, Edit3, Eye, ListTree } from 'lucide-react';
+import { Copy, Edit3, Eye, ListPlus, ListTree } from 'lucide-react';
 import type { DocumentMode } from '../types';
 
 type DocumentFooterProps = {
@@ -8,11 +8,12 @@ type DocumentFooterProps = {
   mode: DocumentMode;
   showOutline: boolean;
   onCopy: () => void;
+  onAddToContext?: () => void;
   onToggleMode: () => void;
   onToggleOutline: () => void;
 };
 
-export function DocumentFooter({ lines, characters, annotationCount, mode, showOutline, onCopy, onToggleMode, onToggleOutline }: DocumentFooterProps) {
+export function DocumentFooter({ lines, characters, annotationCount, mode, showOutline, onCopy, onAddToContext, onToggleMode, onToggleOutline }: DocumentFooterProps) {
   return (
     <footer className="markdown-window-footer">
       <div className="markdown-footer-stats">
@@ -24,6 +25,11 @@ export function DocumentFooter({ lines, characters, annotationCount, mode, showO
         <button type="button" onClick={onCopy} aria-label="复制 Markdown 内容" title="复制 Markdown 内容">
           <Copy size={14} />
         </button>
+        {onAddToContext && (
+          <button type="button" onClick={onAddToContext} aria-label="加入当前任务 Context" title="加入当前任务 Context">
+            <ListPlus size={14} />
+          </button>
+        )}
         <button type="button" onClick={onToggleMode} aria-label="切换编辑预览" title="切换编辑预览">
           {mode === 'preview' ? <Edit3 size={14} /> : <Eye size={14} />}
         </button>

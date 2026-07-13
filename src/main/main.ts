@@ -20,6 +20,8 @@ import type {
   TerminalOpenRequest,
   TerminalResizeRequest,
   TerminalWriteRequest,
+  Task,
+  TaskRun,
   UpdateTaskRequest,
   UpdateTaskRunRequest,
   UpdateInboxItemStatusRequest,
@@ -44,6 +46,14 @@ const appIconPath = isDev ? path.join(dirname, '../../public/splitspace-logo.png
 let terminalService: TerminalService | undefined;
 
 app.setName('Splitspace');
+
+function createContextSummary(value: string) {
+  const compactValue = value.replace(/\s+/g, ' ').trim();
+  if (!compactValue) {
+    return '无文本输出';
+  }
+  return compactValue.length > 80 ? `${compactValue.slice(0, 80)}…` : compactValue;
+}
 
 function configureApplicationMenu() {
   const aboutIcon = existsSync(appIconPath) ? nativeImage.createFromPath(appIconPath) : undefined;
@@ -125,7 +135,7 @@ function registerIpcHandlers() {
   const sessionStateService = new SessionStateService(app.getPath('userData'));
   const markdownDocumentService = new MarkdownDocumentService();
   const claudeRuntimeService = new ClaudeRuntimeService();
-  const contextService = new ContextService(snapshot.contextItems);
+  const contextService = new ContextService(snapshot.contextItems, app.getPath('userData'));
   const inboxService = new InboxService(snapshot.inboxItems);
   const syncService = new SyncService(snapshot.syncOutboxItems);
   const taskService = new TaskService(snapshot.tasks, app.getPath('userData'));
@@ -139,6 +149,7 @@ function registerIpcHandlers() {
       ...workspace,
       displayPath: workspaceService.resolveWorkspaceDisplayPath(workspace.id)
     })),
+    contextItems: contextService.listItems(),
     tasks: taskService.list(),
     taskRuns: taskRunService.list()
   });
@@ -153,6 +164,7 @@ function registerIpcHandlers() {
     workspaceService.deleteWorkspace(workspaceId);
     const deletedTaskIds = taskService.deleteByWorkspace(workspaceId);
     taskRunService.deleteByTaskIds(deletedTaskIds);
+    contextService.deleteByWorkspace(workspaceId);
     return getSnapshot();
   });
   ipcMain.handle('splitspace:workspaces:createFromDirectory', async (): Promise<CreateWorkspaceFromDirectoryResult> => {
@@ -178,9 +190,55 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:sessions:getState', getSessionState);
   ipcMain.handle('splitspace:sessions:saveState', saveSessionState);
 
+  const createTaskContextItem = (task: Task) =>
+    contextService.createItem({
+      workspaceId: task.workspaceId,
+      type: 'task',
+      sourceId: task.id,
+      summary: `创建任务：${task.title}`,
+      payload: {
+        taskId: task.id,
+        title: task.title,
+        goal: task.goal,
+        status: task.status,
+        runtimeProfileId: task.runtimeProfileId,
+        createdBy: task.createdBy
+      }
+    });
+
+  const createAgentOutputContextItem = (task: Task, taskRun: TaskRun, fallbackSummary: string) => {
+    if (taskRun.outputContextItemId) {
+      return null;
+    }
+
+    const output = taskRun.output?.trim() ?? '';
+    const error = taskRun.error?.trim() ?? '';
+    const summarySource = output || error || fallbackSummary;
+    const contextItem = contextService.createItem({
+      workspaceId: task.workspaceId,
+      type: 'agent_output',
+      sourceId: taskRun.id,
+      summary: `Agent 输出：${createContextSummary(summarySource)}`,
+      payload: {
+        taskId: task.id,
+        taskRunId: taskRun.id,
+        runtimeProfileId: taskRun.runtimeProfileId,
+        status: taskRun.status,
+        output,
+        error
+      }
+    });
+    taskRunService.update({ id: taskRun.id, outputContextItemId: contextItem.id });
+    return contextItem;
+  };
+
   ipcMain.handle('splitspace:tasks:list', (_, request?: ListTasksRequest) => taskService.list(request));
   ipcMain.handle('splitspace:tasks:get', (_, id: string) => taskService.get(id));
-  ipcMain.handle('splitspace:tasks:create', (_, request: CreateTaskRequest) => taskService.create(request));
+  ipcMain.handle('splitspace:tasks:create', (_, request: CreateTaskRequest) => {
+    const task = taskService.create(request);
+    createTaskContextItem(task);
+    return task;
+  });
   ipcMain.handle('splitspace:tasks:update', (_, request: UpdateTaskRequest) => taskService.update(request));
   ipcMain.handle('splitspace:taskRuns:list', (_, request?: ListTaskRunsRequest) => taskRunService.list(request));
   ipcMain.handle('splitspace:taskRuns:get', (_, id: string) => taskRunService.get(id));
@@ -217,6 +275,7 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:context:listItems', (_, request?: ListContextItemsRequest) => contextService.listItems(request));
   ipcMain.handle('splitspace:context:getItem', (_, id: string) => contextService.getItem(id));
   ipcMain.handle('splitspace:context:createItem', (_, request: CreateContextItemRequest) => contextService.createItem(request));
+  ipcMain.handle('splitspace:context:deleteItem', (_, id: string) => contextService.deleteItem(id));
 
   ipcMain.handle('splitspace:inbox:listItems', (_, request?: ListInboxItemsRequest) => inboxService.listItems(request));
   ipcMain.handle('splitspace:inbox:updateStatus', (_, request: UpdateInboxItemStatusRequest) => inboxService.updateStatus(request));
@@ -246,18 +305,24 @@ function registerIpcHandlers() {
       }
 
       if (task && taskRun && streamEvent.type === 'done') {
-        taskRunService.update({ id: taskRun.id, status: 'success', endedAt: new Date().toISOString(), exitCode: streamEvent.exitCode ?? 0 });
+        const completedRun = taskRunService.update({ id: taskRun.id, status: 'success', endedAt: new Date().toISOString(), exitCode: streamEvent.exitCode ?? 0 });
+        if (completedRun) {
+          createAgentOutputContextItem(task, completedRun, request.prompt);
+        }
         taskService.update({ id: task.id, status: 'completed' });
       }
 
       if (task && taskRun && streamEvent.type === 'error') {
-        taskRunService.update({
+        const failedRun = taskRunService.update({
           id: taskRun.id,
           status: 'failed',
           endedAt: new Date().toISOString(),
           exitCode: streamEvent.exitCode,
           error: streamEvent.error ?? 'Runtime execution failed.'
         });
+        if (failedRun) {
+          createAgentOutputContextItem(task, failedRun, request.prompt);
+        }
         taskService.update({ id: task.id, status: 'failed' });
       }
 
