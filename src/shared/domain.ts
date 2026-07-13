@@ -33,6 +33,18 @@ export interface WorkspaceSettings {
   defaultRuntimeProfileId?: string;
 }
 
+export interface CreateWorkspaceFromDirectoryResult {
+  canceled: boolean;
+  workspace?: Workspace;
+  snapshot?: SplitspaceSnapshot;
+}
+
+export interface UpdateWorkspaceSettingsRequest {
+  workspaceId: string;
+  name?: string;
+  settings?: WorkspaceSettings;
+}
+
 export interface WorkspaceMember {
   workspaceId: string;
   userId: string;
@@ -294,6 +306,7 @@ export interface OpenMarkdownDocumentResult {
 
 export interface ReadMarkdownDocumentRequest {
   path: string;
+  workspaceId?: string;
 }
 
 export type ReadMarkdownDocumentResult = Omit<OpenMarkdownDocumentResult, 'canceled'>;
@@ -308,6 +321,9 @@ export interface PersistedSessionState {
 export interface SplitspaceApi {
   workspaces: {
     getSnapshot: () => Promise<SplitspaceSnapshot>;
+    createFromDirectory: () => Promise<CreateWorkspaceFromDirectoryResult>;
+    setActive: (workspaceId: string) => Promise<SplitspaceSnapshot>;
+    updateSettings: (request: UpdateWorkspaceSettingsRequest) => Promise<Workspace | null>;
   };
   sessions: {
     getState: () => Promise<PersistedSessionState | null>;

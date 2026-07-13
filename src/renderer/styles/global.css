@@ -476,6 +476,30 @@ button {
   font: inherit;
 }
 
+.workspace-name-editor {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px;
+}
+
+.workspace-name-editor input {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--text-primary);
+  font: inherit;
+  padding: 0 7px;
+  outline: none;
+}
+
+.workspace-name-editor input:focus {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 2px rgba(68, 120, 255, 0.12);
+}
+
 .project-row-actions {
   display: inline-flex;
   align-items: center;
@@ -576,6 +600,55 @@ button {
   overflow: hidden;
 }
 
+.workspace-list {
+  display: grid;
+  gap: 4px;
+}
+
+.workspace-switcher {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.workspace-switcher:hover,
+.workspace-switcher.active {
+  background: #eeeeec;
+  color: var(--text-primary);
+}
+
+.workspace-switcher svg {
+  grid-row: span 2;
+  color: var(--text-tertiary);
+}
+
+.workspace-switcher span,
+.workspace-switcher small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-switcher span {
+  font-size: 12px;
+  font-weight: 720;
+}
+
+.workspace-switcher small {
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 560;
+}
+
 .tree-row {
   padding: 7px 8px;
 }
@@ -591,6 +664,10 @@ button {
   font-weight: 540;
 }
 
+.tree-row.session span {
+  flex: 1 1 auto;
+}
+
 .sidebar-session-row {
   display: flex;
   align-items: center;
@@ -600,7 +677,7 @@ button {
 }
 
 .sidebar-session-row.active .tree-row.session {
-  background: #1a1a1a;
+  background: #28675b;
   color: #ffffff;
 }
 
@@ -634,15 +711,22 @@ button {
 }
 
 .tree-row.active {
-  background: #1a1a1a;
+  background: #28675b;
   color: #ffffff;
 }
 
 .tree-row time {
+  flex: 0 0 auto;
   margin-left: auto;
+  max-width: 42px;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: inherit;
   opacity: 0.62;
   font-size: 10px;
+  line-height: 1;
 }
 
 .nav-footer {
