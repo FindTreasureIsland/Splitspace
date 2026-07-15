@@ -26,6 +26,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  RefreshCw,
   ScanSearch,
   Search,
   Send,
@@ -39,7 +40,22 @@ import {
   Loader2,
   AlertTriangle
 } from 'lucide-react';
-import type { ClaudeChatMessage, ContextItem, EngineProfile, FileNode, InboxItem, PersistedSessionState, Session, SplitspaceSnapshot, Workspace } from '../../shared/domain';
+import type {
+  ClaudeChatMessage,
+  ContextContributionState,
+  ContextItem,
+  EngineProfile,
+  FileNode,
+  InboxItem,
+  LocalContextLink,
+  PersistedSessionState,
+  Session,
+  SplitspaceSnapshot,
+  SyncStatus,
+  TaskContextFormationPolicy,
+  TaskContextLink,
+  Workspace
+} from '../../shared/domain';
 import { DocumentTabs, DocumentWorkspace, type DocumentAnnotation as PreviewAnnotation, type DocumentAnnotationDraft as PreviewAnnotationDraft, type DocumentTab as PreviewTab } from './document-workspace';
 
 const fallbackSnapshot: SplitspaceSnapshot = {
@@ -118,7 +134,7 @@ type SessionPersistenceState = Omit<PersistedSessionState, 'sessions'> & {
 type PreviewPersistenceState = {
   version: 1;
   projectDirectoryPath: string;
-  openDocuments: Array<{ id: string; path: string; title: string }>;
+  openDocuments: Array<{ id: string; path: string; title: string; workspaceId?: string }>;
   openPreviewTabIds: string[];
   activePreviewTabId: string;
   rightPanelMode: RightPanelMode;
@@ -164,6 +180,7 @@ function createProjectFilesTab(workspace?: Workspace, fileNodes: FileNode[] = fa
   const fallbackPath = directoryPath || workspace?.rootPath || '当前项目';
   return {
     id: projectFilesTabId,
+    workspaceId: workspace?.id,
     title: selectedNode?.name ?? workspace?.name ?? '项目文件',
     path: selectedNode?.path ?? fallbackPath,
     badge: 'Files',
@@ -333,9 +350,13 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [contextItems, setContextItems] = useState<ContextItem[]>([]);
+  const [taskContextLinks, setTaskContextLinks] = useState<TaskContextLink[]>([]);
+  const [localContextLinks, setLocalContextLinks] = useState<LocalContextLink[]>([]);
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [activeRunIds, setActiveRunIds] = useState<Record<string, string>>({});
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [sessionsHydrated, setSessionsHydrated] = useState(false);
   const [previewHydrated, setPreviewHydrated] = useState(false);
 
@@ -415,6 +436,8 @@ export function App() {
       setSnapshot(nextSnapshot);
       setInboxItems(nextSnapshot.inboxItems ?? []);
       setContextItems(nextSnapshot.contextItems ?? []);
+      setTaskContextLinks(nextSnapshot.taskContextLinks ?? []);
+      setLocalContextLinks(nextSnapshot.localContextLinks ?? []);
       const mappedSessions = mapSessions(nextSnapshot.sessions);
       const persisted = await readPersistedSessions();
       const nextSessions = mergePersistedSessions(mappedSessions, persisted?.sessions ?? []);
@@ -452,7 +475,7 @@ export function App() {
     writePersistedPreviewState({
       version: 1,
       projectDirectoryPath,
-      openDocuments: openedMarkdownTabs.map((tab) => ({ id: tab.id, path: tab.path, title: tab.title })),
+      openDocuments: openedMarkdownTabs.map((tab) => ({ id: tab.id, path: tab.path, title: tab.title, workspaceId: tab.workspaceId })),
       openPreviewTabIds,
       activePreviewTabId,
       rightPanelMode,
@@ -516,7 +539,7 @@ export function App() {
           }
           return next;
         });
-        void window.splitspace?.context?.listItems().then(setContextItems);
+        void refreshContextItems();
       }
     });
   }, []);
@@ -525,6 +548,22 @@ export function App() {
     () => snapshot.workspaces.find((workspace) => workspace.id === snapshot.activeWorkspaceId) ?? snapshot.workspaces[0],
     [snapshot]
   );
+  const refreshSyncStatus = async (workspaceId = activeWorkspace?.id) => {
+    if (!workspaceId || !window.splitspace?.sync) {
+      setSyncStatus(null);
+      return;
+    }
+    const status = await window.splitspace.sync.getStatus(workspaceId);
+    setSyncStatus(status);
+  };
+  const getContextFormationDecision = (workspace: Workspace | undefined, key: keyof TaskContextFormationPolicy): ContextContributionState | null => {
+    const policy = workspace?.settings?.taskContextFormationPolicy;
+    const mode = policy?.[key] ?? policy?.defaultMode ?? 'auto';
+    if (mode === 'off') {
+      return null;
+    }
+    return mode === 'candidate' ? 'candidate' : 'accepted';
+  };
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
   const openSessionTabs = openSessionTabIds.map((id) => sessions.find((session) => session.id === id)).filter(Boolean) as UiSession[];
   const workspaceSessions = sessions.filter((session) => session.kind !== 'inbox');
@@ -533,20 +572,42 @@ export function App() {
   const activeSessionRunId = activeSession ? activeRunIds[activeSession.id] : undefined;
   const visibleInboxItems = inboxItems.filter((item) => !activeWorkspace?.id || item.workspaceId === activeWorkspace.id);
   const unreadInboxCount = visibleInboxItems.filter((item) => item.status === 'unread').length;
+
+  useEffect(() => {
+    void refreshSyncStatus(activeWorkspace?.id);
+  }, [activeWorkspace?.id, contextItems, taskContextLinks]);
+
   const activeContextItems = contextItems.filter((item) => {
     if (!activeSession || item.workspaceId !== activeSession.workspaceId) {
       return false;
     }
     if (!activeSession.taskId) {
-      return true;
+      return false;
     }
-    return item.payload.taskId === activeSession.taskId || item.sourceId === activeSession.taskId;
+    const linkedContextItemIds = new Set(
+      taskContextLinks
+        .filter((link) => !link.deletedAt && link.workspaceId === activeSession.workspaceId && link.taskId === activeSession.taskId)
+        .map((link) => link.contextItemId)
+    );
+    return linkedContextItemIds.has(item.id) || item.payload.taskId === activeSession.taskId || item.sourceId === activeSession.taskId;
   });
   const workspaceContextItems = contextItems.filter((item) => (activeSession ? item.workspaceId === activeSession.workspaceId : item.workspaceId === activeWorkspace?.id));
   const projectFilesTab = useMemo(() => createProjectFilesTab(activeWorkspace, snapshot.fileNodes, projectDirectoryPath), [activeWorkspace, projectDirectoryPath, snapshot.fileNodes]);
+  useEffect(() => {
+    if (projectDirectoryPath && !snapshot.fileNodes.some((fileNode) => fileNode.path === projectDirectoryPath)) {
+      setProjectDirectoryPath('');
+    }
+  }, [projectDirectoryPath, snapshot.activeWorkspaceId, snapshot.fileNodes]);
   const previewTabs = useMemo(() => [projectFilesTab, ...openedMarkdownTabs], [openedMarkdownTabs, projectFilesTab]);
   const openPreviewTabs = openPreviewTabIds.map((id) => previewTabs.find((tab) => tab.id === id)).filter(Boolean) as PreviewTab[];
   const activePreviewTab = openPreviewTabs.find((tab) => tab.id === activePreviewTabId) ?? openPreviewTabs[0];
+  const activePreviewWorkspace = activePreviewTab
+    ? findWorkspaceForDocumentPath(
+        snapshot.workspaces,
+        activePreviewTab.path,
+        activePreviewTab.workspaceId ? snapshot.workspaces.find((workspace) => workspace.id === activePreviewTab.workspaceId) : activeWorkspace
+      )
+    : activeWorkspace;
 
   const openSession = (sessionId: string) => {
     const session = sessions.find((item) => item.id === sessionId);
@@ -573,6 +634,7 @@ export function App() {
     const fallbackId = openSessionTabIds.find((id) => id !== sessionId) ?? sessions.find((session) => session.id !== sessionId)?.id ?? '';
     if (sessionToDelete?.taskId) {
       void window.splitspace?.context?.deleteByTaskId(sessionToDelete.taskId);
+      setTaskContextLinks((current) => current.filter((link) => link.taskId !== sessionToDelete.taskId));
       setContextItems((current) => current.filter((item) => item.payload.taskId !== sessionToDelete.taskId && item.sourceId !== sessionToDelete.taskId));
     }
     setSessions((current) => current.filter((session) => session.id !== sessionId));
@@ -604,13 +666,15 @@ export function App() {
     }
   };
 
-  const openMarkdownResult = (result: { path?: string; title?: string; markdown?: string }) => {
+  const openMarkdownResult = (result: { path?: string; title?: string; markdown?: string }, workspaceId?: string) => {
     if (!result.path) {
       return;
     }
+    const owningWorkspace = findWorkspaceForDocumentPath(snapshot.workspaces, result.path, workspaceId ? snapshot.workspaces.find((workspace) => workspace.id === workspaceId) : activeWorkspace);
 
     const nextTab: PreviewTab = {
       id: `markdown:${result.path}`,
+      workspaceId: owningWorkspace?.id,
       title: result.title ?? result.path.split('/').pop() ?? 'Markdown 文档',
       path: result.path,
       badge: 'Markdown',
@@ -638,11 +702,14 @@ export function App() {
     if (!window.splitspace) {
       return;
     }
-    const result = await window.splitspace.readMarkdownDocument({ workspaceId: activeWorkspace?.id, path: documentPath });
-    openMarkdownResult(result);
+    const result = await window.splitspace.readMarkdownDocument({ workspaceId: activePreviewWorkspace?.id ?? activeWorkspace?.id, path: documentPath });
+    openMarkdownResult(result, activePreviewWorkspace?.id ?? activeWorkspace?.id);
   };
 
-  const openProjectDirectory = (directoryPath: string) => {
+  const openProjectDirectory = (directoryPath: string, workspaceId = activePreviewWorkspace?.id ?? activeWorkspace?.id) => {
+    if (workspaceId && workspaceId !== snapshot.activeWorkspaceId) {
+      void selectWorkspace(workspaceId);
+    }
     setProjectDirectoryPath(directoryPath);
     setOpenPreviewTabIds((current) => (current.includes(projectFilesTabId) ? current : [projectFilesTabId, ...current]));
     setActivePreviewTabId(projectFilesTabId);
@@ -744,7 +811,7 @@ export function App() {
         })
       : null;
     if (task && window.splitspace?.context) {
-      setContextItems(await window.splitspace.context.listItems());
+      await refreshContextItems();
     }
     const newSession: UiSession = {
       id: `session-${Date.now()}`,
@@ -780,6 +847,8 @@ export function App() {
     setSnapshot(result.snapshot);
     setInboxItems(result.snapshot.inboxItems ?? []);
     setContextItems(result.snapshot.contextItems ?? []);
+    setTaskContextLinks(result.snapshot.taskContextLinks ?? []);
+    setLocalContextLinks(result.snapshot.localContextLinks ?? []);
     setProjectDirectoryPath('');
   };
 
@@ -792,6 +861,8 @@ export function App() {
     setSnapshot(nextSnapshot);
     setInboxItems(nextSnapshot.inboxItems ?? []);
     setContextItems(nextSnapshot.contextItems ?? []);
+    setTaskContextLinks(nextSnapshot.taskContextLinks ?? []);
+    setLocalContextLinks(nextSnapshot.localContextLinks ?? []);
     setProjectDirectoryPath('');
   };
 
@@ -808,6 +879,8 @@ export function App() {
     const nextSnapshot = await window.splitspace.workspaces.getSnapshot();
     setSnapshot(nextSnapshot);
     setContextItems(nextSnapshot.contextItems ?? []);
+    setTaskContextLinks(nextSnapshot.taskContextLinks ?? []);
+    setLocalContextLinks(nextSnapshot.localContextLinks ?? []);
     setSessions((current) => current.map((session) => (session.workspaceId === workspaceId ? { ...session, projectLabel: workspace.name } : session)));
   };
 
@@ -823,6 +896,8 @@ export function App() {
     setSnapshot(nextSnapshot);
     setInboxItems(nextSnapshot.inboxItems ?? []);
     setContextItems(nextSnapshot.contextItems ?? []);
+    setTaskContextLinks(nextSnapshot.taskContextLinks ?? []);
+    setLocalContextLinks(nextSnapshot.localContextLinks ?? []);
     setSessions(nextSessions);
     setOpenSessionTabIds((current) => {
       const nextOpenIds = current.filter((id) => nextSessions.some((session) => session.id === id));
@@ -851,7 +926,37 @@ export function App() {
     if (!window.splitspace?.context) {
       return;
     }
-    setContextItems(await window.splitspace.context.listItems());
+    const [items, snapshotValue] = await Promise.all([
+      window.splitspace.context.listItems(),
+      window.splitspace.workspaces.getSnapshot()
+    ]);
+    setContextItems(items);
+    setTaskContextLinks(snapshotValue.taskContextLinks ?? []);
+    setLocalContextLinks(snapshotValue.localContextLinks ?? []);
+  };
+
+  const syncActiveWorkspace = async () => {
+    if (!activeWorkspace?.id || !window.splitspace?.sync) {
+      return;
+    }
+
+    setIsSyncing(true);
+    try {
+      const pushed = await window.splitspace.sync.pushPending(activeWorkspace.id);
+      const pulled = await window.splitspace.sync.pullUpdates(activeWorkspace.id);
+      await refreshContextItems();
+      await refreshSyncStatus(activeWorkspace.id);
+      const error = pushed.error ?? pulled.error;
+      if (error) {
+        window.alert(`同步未完全完成：${error}`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知同步错误';
+      await refreshSyncStatus(activeWorkspace.id);
+      window.alert(`同步失败：${message}`);
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   const addActiveDocumentToContext = async (document: { title: string; path: string; markdown: string; kind?: string }) => {
@@ -860,38 +965,19 @@ export function App() {
       return;
     }
 
-    const documentKey = `${activeWorkspace.id}::document::${document.path.trim().replace(/\\/g, '/')}`;
-    const alreadyExists = contextItems.some((item) => {
-      const contextItemPath = typeof item.payload.path === 'string' ? item.payload.path : item.sourceId;
-      const contextItemDocumentKey = contextItemPath ? `${item.workspaceId}::${item.type}::${contextItemPath.trim().replace(/\\/g, '/')}` : '';
-      return contextItemDocumentKey === documentKey;
-    });
-
     try {
-      const item = await window.splitspace.context.createItem({
+      const result = await window.splitspace.context.addDocumentToTask({
         workspaceId: activeWorkspace.id,
-        type: 'document',
-        sourceId: document.path,
-        summary: `文档加入 Context：${document.title}`,
-        payload: {
-          taskId: activeSession.taskId,
-          title: document.title,
-          path: document.path,
-          kind: document.kind ?? 'markdown',
-          excerpt: document.markdown.slice(0, 1200)
-        }
+        taskId: activeSession.taskId,
+        title: document.title,
+        path: document.path,
+        markdown: document.markdown,
+        kind: document.kind ?? 'markdown',
+        createdBy: 'local-user'
       });
-      setContextItems((current) => [
-        item,
-        ...current.filter((contextItem) => {
-          const contextItemPath = typeof contextItem.payload.path === 'string' ? contextItem.payload.path : contextItem.sourceId;
-          const contextItemDocumentKey = contextItemPath
-            ? `${contextItem.workspaceId}::${contextItem.type}::${contextItemPath.trim().replace(/\\/g, '/')}`
-            : '';
-          return contextItem.id !== item.id && contextItemDocumentKey !== documentKey;
-        })
-      ]);
-      window.alert(alreadyExists ? '该文档已经在当前 Workspace Context 中。' : '已将文档加入当前 Workspace Context。');
+      await refreshContextItems();
+      const modeText = result.localContextLink ? '外部文档已作为 Local Context 加入当前任务。' : 'Workspace 文档已作为 Context Reference 加入当前任务。';
+      window.alert(result.reusedContextItem ? `该文档已存在于 Workspace Context，已关联到当前任务。${result.localContextLink ? ' 已更新本机 Local Link。' : ''}` : modeText);
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误';
       window.alert(`文档加入 Context 失败：${message}`);
@@ -900,6 +986,12 @@ export function App() {
 
   const createDecisionContextItem = async () => {
     if (!activeSession || !activeWorkspace || !activeSession.taskId || !window.splitspace?.context) {
+      return;
+    }
+
+    const contributionState = getContextFormationDecision(activeWorkspace, 'decision');
+    if (!contributionState) {
+      window.alert('当前 Workspace 已关闭决策类 Task Context 自动沉淀。');
       return;
     }
 
@@ -912,6 +1004,9 @@ export function App() {
       workspaceId: activeWorkspace.id,
       type: 'decision',
       sourceId: activeSession.taskId,
+      sourceTaskId: activeSession.taskId,
+      source: 'user',
+      contributionState,
       summary: `决策：${decision.trim()}`,
       payload: {
         taskId: activeSession.taskId,
@@ -919,22 +1014,44 @@ export function App() {
         recordedBy: 'local-user'
       }
     });
+    const link = await window.splitspace.context.createTaskLink({
+      workspaceId: activeWorkspace.id,
+      taskId: activeSession.taskId,
+      contextItemId: item.id,
+      relation: 'input',
+      createdBy: 'local-user'
+    });
     setContextItems((current) => [item, ...current.filter((contextItem) => contextItem.id !== item.id)]);
+    setTaskContextLinks((current) => [link, ...current.filter((candidate) => candidate.id !== link.id)]);
   };
 
-  const removeContextItem = async (contextItem: ContextItem) => {
-    if (!window.splitspace?.context?.deleteItem) {
+  const removeContextItem = async (contextItem: ContextItem, scope: 'task' | 'all' = 'task') => {
+    if (!window.splitspace?.context) {
       return;
     }
 
-    const confirmed = window.confirm('从 Context 中移除该记录？这不会删除本地文件，只会移除 Splitspace 中的上下文引用。');
+    const activeLink = scope === 'task' && activeSession?.taskId
+      ? taskContextLinks.find(
+          (link) => !link.deletedAt && link.workspaceId === contextItem.workspaceId && link.taskId === activeSession.taskId && link.contextItemId === contextItem.id
+        )
+      : null;
+    const confirmed = window.confirm(activeLink ? '从当前 Task 移除该 Context 引用？Workspace ContextItem 会保留。' : '从 Workspace Context 删除该记录？外部文件本身不会删除，但本地镜像会同步清理。');
     if (!confirmed) {
       return;
     }
 
-    const deleted = await window.splitspace.context.deleteItem(contextItem.id);
-    if (deleted) {
+    if (activeLink && activeSession?.taskId) {
+      const deletedLink = await window.splitspace.context.deleteTaskLink({ workspaceId: contextItem.workspaceId, taskId: activeSession.taskId, linkId: activeLink.id });
+      if (deletedLink) {
+        setTaskContextLinks((current) => current.map((link) => (link.id === deletedLink.id ? deletedLink : link)));
+      }
+      return;
+    }
+
+    if (await window.splitspace.context.deleteItem(contextItem.id)) {
       setContextItems((current) => current.filter((item) => item.id !== contextItem.id));
+      setTaskContextLinks((current) => current.filter((link) => link.contextItemId !== contextItem.id));
+      setLocalContextLinks((current) => current.filter((link) => link.contextItemId !== contextItem.id));
     }
   };
 
@@ -1124,12 +1241,16 @@ export function App() {
           onDeleteWorkspace={deleteWorkspace}
           onSelectSession={openSession}
           onDeleteSession={deleteSession}
+          syncStatus={syncStatus}
+          isSyncing={isSyncing}
+          onSyncWorkspace={syncActiveWorkspace}
         />
       )}
       <WorkspacePanel
         activeSession={activeSession}
         taskContextItems={activeContextItems}
         workspaceContextItems={workspaceContextItems}
+        localContextLinks={localContextLinks}
         draft={draft}
         isRunning={Boolean(activeSessionRunId)}
         onCreateDecision={createDecisionContextItem}
@@ -1150,7 +1271,7 @@ export function App() {
       {!isRightSidebarCollapsed && rightPanelMode === 'preview' && activePreviewTab && (
         <DocumentWorkspace
           tab={activePreviewTab}
-          workspace={activeWorkspace}
+          workspace={activePreviewWorkspace}
           fileNodes={snapshot.fileNodes}
           annotations={previewAnnotations.filter((annotation) => annotation.tabId === activePreviewTab.id)}
           annotationDraft={previewAnnotationDraft?.tabId === activePreviewTab.id ? previewAnnotationDraft : null}
@@ -1159,8 +1280,8 @@ export function App() {
           onCancelDraft={() => setPreviewAnnotationDraft(null)}
           onConfirmDraft={confirmPreviewAnnotation}
           onRemoveAnnotation={(annotationId) => setPreviewAnnotations((current) => current.filter((annotation) => annotation.id !== annotationId))}
-          onOpenDirectory={openProjectDirectory}
-          onOpenFile={openMarkdownPath}
+          onOpenDirectory={(directoryPath) => openProjectDirectory(directoryPath, activePreviewWorkspace?.id)}
+          onOpenFile={(filePath) => openMarkdownPath(filePath)}
           onSelectFileNode={selectProjectFileNode}
           onAddToContext={addActiveDocumentToContext}
         />
@@ -1238,7 +1359,7 @@ function readPersistedPreviewState(): PreviewPersistenceState | null {
       projectDirectoryPath: typeof parsed.projectDirectoryPath === 'string' ? parsed.projectDirectoryPath : '',
       openDocuments: Array.isArray(parsed.openDocuments)
         ? parsed.openDocuments.filter(
-            (document): document is { id: string; path: string; title: string } =>
+            (document): document is { id: string; path: string; title: string; workspaceId?: string } =>
               typeof document?.id === 'string' && typeof document.path === 'string' && typeof document.title === 'string'
           )
         : [],
@@ -1266,9 +1387,10 @@ async function restorePreviewDocuments(documents: PreviewPersistenceState['openD
   const restoredDocuments = await Promise.all(
     documents.map(async (document) => {
       try {
-        const result = await window.splitspace?.readMarkdownDocument({ path: document.path });
+        const result = await window.splitspace?.readMarkdownDocument({ workspaceId: document.workspaceId, path: document.path });
         return {
           id: document.id,
+          workspaceId: document.workspaceId,
           title: result?.title ?? document.title,
           path: result?.path ?? document.path,
           badge: 'Markdown',
@@ -1278,6 +1400,7 @@ async function restorePreviewDocuments(documents: PreviewPersistenceState['openD
       } catch {
         return {
           id: document.id,
+          workspaceId: document.workspaceId,
           title: document.title,
           path: document.path,
           badge: 'Markdown',
@@ -1325,6 +1448,19 @@ function resolveWorkspaceDocumentPath(workspace: Workspace | undefined, document
     return documentPath;
   }
   return `${workspace.rootPath.replace(/\/$/, '')}/${documentPath.replace(/^\//, '')}`;
+}
+
+function findWorkspaceForDocumentPath(workspaces: Workspace[], documentPath: string, fallback?: Workspace) {
+  const normalizedPath = documentPath.replace(/\/+$|^\.\//g, '');
+  if (!normalizedPath.startsWith('/')) {
+    return fallback;
+  }
+  return workspaces.find((workspace) => isPathInsideOrEqual(workspace.rootPath, normalizedPath));
+}
+
+function isPathInsideOrEqual(rootPath: string, targetPath: string) {
+  const normalizedRoot = rootPath.replace(/\/$/, '');
+  return targetPath === normalizedRoot || targetPath.startsWith(`${normalizedRoot}/`);
 }
 
 function mergePersistedSessions(snapshotSessions: UiSession[], persistedSessions: UiSession[]) {
@@ -1737,7 +1873,10 @@ function LeftNavigation({
   onRenameWorkspace,
   onDeleteWorkspace,
   onSelectSession,
-  onDeleteSession
+  onDeleteSession,
+  syncStatus,
+  isSyncing,
+  onSyncWorkspace
 }: {
   activeWorkspace?: Workspace;
   workspaces: Workspace[];
@@ -1757,6 +1896,9 @@ function LeftNavigation({
   onDeleteWorkspace: (workspaceId: string) => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
+  syncStatus: SyncStatus | null;
+  isSyncing: boolean;
+  onSyncWorkspace: () => void;
 }) {
   const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(() => new Set(['workspace-splitspace']));
   const [editingWorkspaceId, setEditingWorkspaceId] = useState<string>('');
@@ -1901,6 +2043,7 @@ function LeftNavigation({
           <span />
           <button aria-label="Add workspace" title="创建 Workspace" type="button" onClick={onCreateWorkspace}><Plus size={14} /></button>
         </div>
+        <WorkspaceSyncStatus status={syncStatus} isSyncing={isSyncing} onSync={onSyncWorkspace} />
         <div className="project-tree">
           {workspaces.map((workspace) => {
             const expanded = expandedWorkspaces.has(workspace.id);
@@ -1985,10 +2128,28 @@ function LeftNavigation({
   );
 }
 
+function WorkspaceSyncStatus({ status, isSyncing, onSync }: { status: SyncStatus | null; isSyncing: boolean; onSync: () => void }) {
+  const state = status && status.failed > 0 ? 'failed' : status && status.pending > 0 ? 'pending' : 'synced';
+  const label = state === 'failed' ? `${status?.failed ?? 0} 失败` : state === 'pending' ? `${status?.pending ?? 0} 待同步` : '已同步';
+
+  return (
+    <div className={`workspace-sync-status ${state}`}>
+      <span className="workspace-sync-dot" />
+      <span>{label}</span>
+      {status && status.synced > 0 && <small>{status.synced} 已入库</small>}
+      <button type="button" onClick={onSync} disabled={isSyncing} title="同步当前 Workspace Context">
+        {isSyncing ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+        <span>{isSyncing ? '同步中' : '同步'}</span>
+      </button>
+    </div>
+  );
+}
+
 function WorkspacePanel({
   activeSession,
   taskContextItems,
   workspaceContextItems,
+  localContextLinks,
   draft,
   isRunning,
   onCreateDecision,
@@ -1999,10 +2160,11 @@ function WorkspacePanel({
   activeSession?: UiSession;
   taskContextItems: ContextItem[];
   workspaceContextItems: ContextItem[];
+  localContextLinks: LocalContextLink[];
   draft: string;
   isRunning: boolean;
   onCreateDecision: () => void;
-  onRemoveContextItem: (item: ContextItem) => void;
+  onRemoveContextItem: (item: ContextItem, scope?: 'task' | 'all') => void;
   onDraftChange: (draft: string) => void;
   onSubmit: (event: FormEvent) => void;
 }) {
@@ -2022,6 +2184,7 @@ function WorkspacePanel({
             variant="new-task"
             taskContextItems={taskContextItems}
             workspaceContextItems={workspaceContextItems}
+            localContextLinks={localContextLinks}
             onCreateDecision={onCreateDecision}
             onRemoveContextItem={onRemoveContextItem}
             onDraftChange={onDraftChange}
@@ -2042,6 +2205,7 @@ function WorkspacePanel({
             isRunning={isRunning}
             taskContextItems={taskContextItems}
             workspaceContextItems={workspaceContextItems}
+            localContextLinks={localContextLinks}
             onCreateDecision={onCreateDecision}
             onRemoveContextItem={onRemoveContextItem}
             onDraftChange={onDraftChange}
@@ -2061,6 +2225,7 @@ function WorkspacePanel({
             isRunning={isRunning}
             taskContextItems={taskContextItems}
             workspaceContextItems={workspaceContextItems}
+            localContextLinks={localContextLinks}
             onCreateDecision={onCreateDecision}
             onRemoveContextItem={onRemoveContextItem}
             onDraftChange={onDraftChange}
@@ -2073,6 +2238,7 @@ function WorkspacePanel({
 
 function ContextFeed({
   items,
+  localContextLinks,
   scope,
   onScopeChange,
   onClose,
@@ -2080,10 +2246,11 @@ function ContextFeed({
   onCreateDecision
 }: {
   items: ContextItem[];
+  localContextLinks: LocalContextLink[];
   scope: 'task' | 'all';
   onScopeChange: (scope: 'task' | 'all') => void;
   onClose?: () => void;
-  onRemoveItem: (item: ContextItem) => void;
+  onRemoveItem: (item: ContextItem, scope: 'task' | 'all') => void;
   onCreateDecision: () => void;
 }) {
   return (
@@ -2118,7 +2285,12 @@ function ContextFeed({
             <article key={item.id} className={`context-feed-item ${item.type}`}>
               <span>{formatContextType(item.type)}</span>
               <p>{item.summary}</p>
-              <button type="button" className="context-feed-remove" onClick={() => onRemoveItem(item)} title="从 Context 移除" aria-label="从 Context 移除">
+              {getLocalContextLinkForItem(localContextLinks, item)?.status && (
+                <small className={`context-feed-local-status ${getLocalContextLinkForItem(localContextLinks, item)?.status}`}>
+                  {formatLocalContextStatus(getLocalContextLinkForItem(localContextLinks, item)?.status)}
+                </small>
+              )}
+              <button type="button" className="context-feed-remove" onClick={() => onRemoveItem(item, scope)} title="从 Context 移除" aria-label="从 Context 移除">
                 <Trash2 size={13} />
               </button>
             </article>
@@ -2131,16 +2303,36 @@ function ContextFeed({
   );
 }
 
+function getLocalContextLinkForItem(localContextLinks: LocalContextLink[], item: ContextItem) {
+  return localContextLinks.find((link) => link.contextItemId === item.id && link.workspaceId === item.workspaceId) ?? null;
+}
+
+function formatLocalContextStatus(status?: LocalContextLink['status']) {
+  const labels: Record<LocalContextLink['status'], string> = {
+    available: 'Local available',
+    changed: 'Local changed',
+    missing: 'Source missing · mirror retained',
+    permission_denied: 'Permission denied · mirror retained'
+  };
+  return status ? labels[status] : '';
+}
+
 function formatContextType(type: ContextItem['type']) {
   const labels: Record<ContextItem['type'], string> = {
     task: 'Task',
+    task_goal: 'Goal',
     message: 'Message',
+    working_note: 'Note',
+    change_event: 'Change',
     agent_output: 'Agent',
     document: 'Document',
     decision: 'Decision',
     file_ref: 'File',
+    validation: 'Validation',
+    follow_up: 'Follow-up',
     summary: 'Summary',
-    notification: 'Notice'
+    notification: 'Notice',
+    workspace_context_pack: 'Context Pack'
   };
   return labels[type];
 }
@@ -2151,6 +2343,7 @@ function ContextComposerControl({
   scope,
   taskItems,
   workspaceItems,
+  localContextLinks,
   onToggle,
   onScopeChange,
   onRemoveItem,
@@ -2161,9 +2354,10 @@ function ContextComposerControl({
   scope: 'task' | 'all';
   taskItems: ContextItem[];
   workspaceItems: ContextItem[];
+  localContextLinks: LocalContextLink[];
   onToggle: () => void;
   onScopeChange: (scope: 'task' | 'all') => void;
-  onRemoveItem: (item: ContextItem) => void;
+  onRemoveItem: (item: ContextItem, scope: 'task' | 'all') => void;
   onCreateDecision: () => void;
 }) {
   const visibleItems = scope === 'task' ? taskItems : workspaceItems;
@@ -2176,6 +2370,7 @@ function ContextComposerControl({
           <div className="composer-context-popover">
             <ContextFeed
               items={visibleItems}
+              localContextLinks={localContextLinks}
               scope={scope}
               onScopeChange={onScopeChange}
               onClose={onToggle}
@@ -2350,6 +2545,7 @@ function ComposerModule({
   variant = 'default',
   taskContextItems,
   workspaceContextItems,
+  localContextLinks,
   onCreateDecision,
   onRemoveContextItem,
   onDraftChange,
@@ -2360,8 +2556,9 @@ function ComposerModule({
   variant?: 'default' | 'new-task';
   taskContextItems: ContextItem[];
   workspaceContextItems: ContextItem[];
+  localContextLinks: LocalContextLink[];
   onCreateDecision: () => void;
-  onRemoveContextItem: (item: ContextItem) => void;
+  onRemoveContextItem: (item: ContextItem, scope?: 'task' | 'all') => void;
   onDraftChange: (draft: string) => void;
   onSubmit: (event: FormEvent) => void;
 }) {
@@ -2467,6 +2664,7 @@ function ComposerModule({
           scope={contextFeedScope}
           taskItems={taskContextItems}
           workspaceItems={workspaceContextItems}
+          localContextLinks={localContextLinks}
           onToggle={() => setContextFeedOpen((open) => !open)}
           onScopeChange={setContextFeedScope}
           onRemoveItem={onRemoveContextItem}

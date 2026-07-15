@@ -6,8 +6,27 @@ export type WorkspaceMemberRole = 'owner' | 'member';
 export type WorkspaceMemberStatus = 'invited' | 'active' | 'removed';
 export type TaskStatus = 'draft' | 'ready' | 'running' | 'blocked' | 'completed' | 'canceled' | 'failed';
 export type TaskRunStatus = 'queued' | 'running' | 'success' | 'failed' | 'canceled';
-export type ContextItemType = 'task' | 'message' | 'agent_output' | 'document' | 'decision' | 'file_ref' | 'summary' | 'notification';
+export type ContextItemType =
+  | 'task'
+  | 'task_goal'
+  | 'message'
+  | 'working_note'
+  | 'change_event'
+  | 'agent_output'
+  | 'document'
+  | 'decision'
+  | 'file_ref'
+  | 'validation'
+  | 'follow_up'
+  | 'summary'
+  | 'notification'
+  | 'workspace_context_pack';
 export type ContextItemSyncState = 'local' | 'pending' | 'synced' | 'failed';
+export type ContextItemSource = 'user' | 'agent' | 'system';
+export type ContextContributionState = 'raw' | 'candidate' | 'accepted' | 'integrated' | 'archived';
+export type TaskContextFormationMode = 'off' | 'candidate' | 'auto';
+export type TaskContextRelation = 'input' | 'output' | 'reference';
+export type LocalContextLinkStatus = 'available' | 'changed' | 'missing' | 'permission_denied';
 export type InboxItemType = 'summary' | 'risk' | 'pending_decision' | 'mention' | 'task_update';
 export type InboxItemStatus = 'unread' | 'read' | 'resolved' | 'dismissed';
 export type InboxItemPriority = 'low' | 'normal' | 'high' | 'urgent';
@@ -31,6 +50,25 @@ export interface Workspace {
 export interface WorkspaceSettings {
   ignoredGlobs?: string[];
   defaultRuntimeProfileId?: string;
+  taskContextFormationPolicy?: TaskContextFormationPolicy;
+  serverBaseUrl?: string;
+  serverAuthToken?: string;
+  remoteWorkspaceId?: string;
+  syncClientId?: string;
+  lastPulledServerVersion?: number;
+}
+
+export interface TaskContextFormationPolicy {
+  defaultMode?: TaskContextFormationMode;
+  taskGoal?: TaskContextFormationMode;
+  message?: TaskContextFormationMode;
+  workingNote?: TaskContextFormationMode;
+  changeEvent?: TaskContextFormationMode;
+  decision?: TaskContextFormationMode;
+  agentOutput?: TaskContextFormationMode;
+  validation?: TaskContextFormationMode;
+  followUp?: TaskContextFormationMode;
+  document?: TaskContextFormationMode;
 }
 
 export interface CreateWorkspaceFromDirectoryResult {
@@ -185,18 +223,61 @@ export interface ContextItem {
   workspaceId: string;
   type: ContextItemType;
   sourceId?: string;
+  sourceTaskId?: string;
+  sourceMessageId?: string;
+  sourceAgentRunId?: string;
+  sourceContextItemIds?: string[];
+  source?: ContextItemSource;
+  contributionState?: ContextContributionState;
   summary: string;
   payload: Record<string, unknown>;
   version: number;
   syncState: ContextItemSyncState;
+  serverVersion?: number;
   createdAt: string;
   updatedAt?: string;
+  deletedAt?: string;
+}
+
+export interface TaskContextLink {
+  id: string;
+  workspaceId: string;
+  taskId: string;
+  contextItemId: string;
+  relation: TaskContextRelation;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  deletedAt?: string;
+  syncState?: ContextItemSyncState;
+  serverVersion?: number;
+}
+
+export interface LocalContextLink {
+  id: string;
+  contextItemId: string;
+  workspaceId: string;
+  sourcePath: string;
+  sourceWorkspaceId?: string;
+  sourceHash?: string;
+  sourceUpdatedAt?: string;
+  mirrorPath?: string;
+  mirrorHash?: string;
+  mirrorUpdatedAt?: string;
+  grantScope?: 'workspace';
+  grantReason?: 'user_added_to_task_context';
+  readPolicy?: 'resolver_only' | 'mirror_only';
+  grantedBy?: string;
+  grantedAt?: string;
+  status: LocalContextLinkStatus;
+  createdAt: string;
+  checkedAt?: string;
 }
 
 export interface SyncOutboxItem {
   id: string;
   workspaceId: string;
-  entityType: 'workspace' | 'task' | 'task_run' | 'message' | 'context_item' | 'inbox_item';
+  entityType: 'workspace' | 'task' | 'task_run' | 'message' | 'context_item' | 'task_context_link' | 'inbox_item';
   entityId: string;
   operation: SyncOperation;
   payload: Record<string, unknown>;
@@ -231,12 +312,69 @@ export interface ListContextItemsRequest {
   type?: ContextItemType;
 }
 
+export interface CreateTaskContextLinkRequest {
+  workspaceId: string;
+  taskId: string;
+  contextItemId: string;
+  relation?: TaskContextRelation;
+  createdBy?: string;
+}
+
+export interface DeleteTaskContextLinkRequest {
+  workspaceId: string;
+  taskId: string;
+  linkId: string;
+}
+
+export interface AddDocumentToTaskContextRequest {
+  workspaceId: string;
+  taskId: string;
+  title: string;
+  path: string;
+  markdown?: string;
+  kind?: string;
+  createdBy?: string;
+}
+
+export interface AddDocumentToTaskContextResult {
+  contextItem: ContextItem;
+  taskContextLink: TaskContextLink;
+  localContextLink?: LocalContextLink;
+  reusedContextItem: boolean;
+}
+
 export interface CreateContextItemRequest {
   workspaceId: string;
   type: ContextItemType;
   sourceId?: string;
+  sourceTaskId?: string;
+  sourceMessageId?: string;
+  sourceAgentRunId?: string;
+  sourceContextItemIds?: string[];
+  source?: ContextItemSource;
+  contributionState?: ContextContributionState;
   summary: string;
   payload?: Record<string, unknown>;
+}
+
+export interface AgentContextPackage {
+  taskId: string;
+  workspaceId: string;
+  items: Array<{
+    contextItemId: string;
+    relation: TaskContextRelation;
+    summary: string;
+    type: ContextItemType;
+    content?: string;
+    sourcePath?: string;
+    localStatus?: LocalContextLinkStatus;
+  }>;
+  promptText: string;
+  allowedDirectories?: string[];
+  /**
+   * @deprecated Context content is injected by Splitspace's resolver. Do not expose temporary file paths to agents.
+   */
+  temporaryFiles: string[];
 }
 
 export interface ListInboxItemsRequest {
@@ -264,6 +402,9 @@ export interface SyncResult {
   processed: number;
   pending: number;
   failed: number;
+  pulled?: number;
+  lastServerVersion?: number;
+  error?: string;
 }
 
 export interface FileNode {
@@ -285,6 +426,8 @@ export interface SplitspaceSnapshot {
   tasks?: Task[];
   taskRuns?: TaskRun[];
   contextItems?: ContextItem[];
+  taskContextLinks?: TaskContextLink[];
+  localContextLinks?: LocalContextLink[];
   inboxItems?: InboxItem[];
   syncOutboxItems?: SyncOutboxItem[];
   fileNodes: FileNode[];
@@ -309,6 +452,7 @@ export interface ClaudeSendRequest {
   workspacePath: string;
   sessionTitle: string;
   history: ClaudeChatMessage[];
+  agentContext?: AgentContextPackage;
 }
 
 export interface ClaudeSendResponse {
@@ -420,6 +564,12 @@ export interface SplitspaceApi {
     listItems: (request?: ListContextItemsRequest) => Promise<ContextItem[]>;
     getItem: (id: string) => Promise<ContextItem | null>;
     createItem: (request: CreateContextItemRequest) => Promise<ContextItem>;
+    listTaskLinks: (request: { workspaceId: string; taskId: string }) => Promise<TaskContextLink[]>;
+    createTaskLink: (request: CreateTaskContextLinkRequest) => Promise<TaskContextLink>;
+    deleteTaskLink: (request: DeleteTaskContextLinkRequest) => Promise<TaskContextLink | null>;
+    listLocalLinks: (workspaceId?: string) => Promise<LocalContextLink[]>;
+    addDocumentToTask: (request: AddDocumentToTaskContextRequest) => Promise<AddDocumentToTaskContextResult>;
+    resolveTaskContext: (request: { workspaceId: string; taskId: string }) => Promise<AgentContextPackage>;
     deleteItem: (id: string) => Promise<boolean>;
     deleteByTaskId: (taskId: string) => Promise<number>;
   };

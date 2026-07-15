@@ -31,9 +31,13 @@ export function getBreadcrumbSegments(pathValue: string, workspace?: Workspace):
 
 export function normalizeDocumentPath(pathValue: string, workspace?: Workspace) {
   const trimmedPath = pathValue.trim().replace(/^\.\//, '');
-  if (workspace?.rootPath && trimmedPath.startsWith(workspace.rootPath)) {
-    return trimmedPath.slice(workspace.rootPath.length).replace(/^\//, '');
+  const workspaceRootPath = workspace?.rootPath?.replace(/\/$/, '');
+  if (workspaceRootPath && isPathInsideOrEqual(workspaceRootPath, trimmedPath)) {
+    return trimmedPath.slice(workspaceRootPath.length).replace(/^\//, '');
   }
-  const splitspaceIndex = trimmedPath.lastIndexOf('/Splitspace/');
-  return splitspaceIndex >= 0 ? trimmedPath.slice(splitspaceIndex + '/Splitspace/'.length) : trimmedPath;
+  return trimmedPath;
+}
+
+function isPathInsideOrEqual(rootPath: string, targetPath: string) {
+  return targetPath === rootPath || targetPath.startsWith(`${rootPath}/`);
 }

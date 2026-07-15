@@ -594,6 +594,65 @@ button {
   color: var(--text-secondary);
 }
 
+.workspace-sync-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 7px;
+  border: 1px solid #e7e7e5;
+  border-radius: 10px;
+  background: #fbfbfa;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.workspace-sync-status small {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-sync-status button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px 6px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+
+.workspace-sync-status button:hover:not(:disabled) {
+  background: #eeeeec;
+  color: var(--text-primary);
+}
+
+.workspace-sync-status button:disabled {
+  opacity: 0.65;
+}
+
+.workspace-sync-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--accent-green);
+}
+
+.workspace-sync-status.pending .workspace-sync-dot {
+  background: var(--accent-amber);
+}
+
+.workspace-sync-status.failed .workspace-sync-dot {
+  background: #ef4444;
+}
+
 .project-tree {
   display: grid;
   gap: 2px;
@@ -942,6 +1001,34 @@ button {
   color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.context-feed-local-status {
+  grid-column: 2;
+  width: fit-content;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f0f2f4;
+  color: #6b7280;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.context-feed-local-status.available {
+  background: #e7f6ed;
+  color: #168048;
+}
+
+.context-feed-local-status.changed {
+  background: #fff7db;
+  color: #a16207;
+}
+
+.context-feed-local-status.missing,
+.context-feed-local-status.permission_denied {
+  background: #ffe8e5;
+  color: #bd2c1f;
 }
 
 .context-feed-remove {

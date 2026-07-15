@@ -1,15 +1,16 @@
 # Splitspace 第一期 MVP 实现工作计划
 
-> 创建日期：2026-07-12  
-> 状态更新：2026-07-12  
-> 依据文档：`docs/architecture/splitspace-mvp-functional-inventory.md`、`docs/architecture/splitspace-system-architecture.md`、`docs/architecture/splitspace-document-workspace-technical-plan.md`  
+> 创建日期：2026-07-12<br>
+> 状态更新：2026-07-15<br>
+> 依据文档：`docs/architecture/splitspace-mvp-functional-inventory.md`、`docs/architecture/splitspace-system-architecture.md`、`docs/key-technical-design/splitspace-document-workspace-technical-plan.md`、`docs/architecture/splitspace-server-architecture.md`、`docs/key-technical-design/splitspace-context-injection-sharing-technical-plan.md`<br>
+> Server 计划：`docs/plan/splitspace-server-mvp-development-plan.md`<br>
 > 当前目标：围绕第一期 MVP 已确定的产品方向，制定从当前 Electron Prototype 到可验证 MVP 的后续实现计划。
 
 ## 1. MVP 实现目标
 
 Splitspace 第一期 MVP 的核心不是完成一个传统项目管理工具，也不是单纯实现本地多 Agent Runtime Client，而是验证：
 
-> 团队成员与多个 Agent Runtime 能否围绕同一个 Workspace Context 协同完成 Task，并让 Server 端 Pi Agent 基于共享 Context 生成摘要、风险和待决事项，推送到成员 Inbox。
+> 团队成员与多个 Agent Runtime 能否围绕同一个 Workspace 持续产生可同步的 ContextItem，并让 Server System Agent 基于 ContextItem 与 Shared Artifact 整理 WorkspaceContextPack，生成摘要、风险和待决事项，推送到成员 Inbox。
 
 第一期实现必须跑通以下最小闭环：
 
@@ -22,11 +23,11 @@ Splitspace 第一期 MVP 的核心不是完成一个传统项目管理工具，�
   ↓
 Agent Runtime 执行 Task
   ↓
-执行过程、输出、错误进入 Workspace Context
+任务目标、过程、输出、变更和验证结果按策略生成 ContextItem
   ↓
 Context Sync 到 Server
   ↓
-Server Pi Agent 读取团队共享 Context
+Server System Agent 读取已同步 ContextItem 和 Shared Artifact
   ↓
 生成 Summary / QA / Risk / Pending Decision
   ↓
@@ -63,19 +64,19 @@ Server Pi Agent 读取团队共享 Context
 |---|---|
 | Workspace 仍偏 fixture snapshot | 不能支撑真实团队工作空间创建、切换和恢复 |
 | Task 尚未成为真正的 Agent 执行单元 | 当前会话与 TaskRun / Agent Run 的边界还不够清晰 |
-| ContextItem 没有形成自动沉淀管线 | 会话、文档、Agent 输出、错误、决策不能稳定变成共享 Context |
-| Sync 尚未接入真实 Server | 还不能验证团队共享 Context，这是 Splitspace 与 ccgui 的核心差异 |
-| Pi Agent 未接入 | Summary / QA / Risk / Pending Decision 还无法由 Server 端团队管理 Agent 生成 |
+| ContextItem 没有形成自动沉淀管线 | 会话、文档、Agent 输出、错误、决策不能稳定形成可同步 ContextItem |
+| Sync 尚未接入真实 Server | 还不能验证 ContextItem 与 WorkspaceContextPack 的团队共享，这是 Splitspace 与 ccgui 的核心差异 |
+| Server System Agent 未接入 | Summary / QA / Risk / Pending Decision 还无法由 Server 端团队管理 Agent 生成 |
 | Inbox 仍是前端模拟为主 | 缺少 Server push、sourceContext 跳转、状态回写 |
 | 测试体系尚未建立 | 后续改动缺少最小回归保护 |
 
 ## 3. 实施原则
 
-1. **先闭环，后扩展**：优先打通 Workspace → Task → Runtime → Context → Sync → Pi Agent → Inbox，而不是先扩展 PDF、DOCX、复杂编辑器。
+1. **先闭环，后扩展**：优先打通 Workspace → Task → Runtime → Context → Sync → Server System Agent → Inbox，而不是先扩展 PDF、DOCX、复杂编辑器。
 2. **Context 优先**：每个功能都必须回答“产生什么 Context、如何被复用”。
 3. **Task 是执行单元**：会话、Runtime、输出、错误都应该归入 Task / TaskRun，而不是散落在普通聊天记录中。
 4. **Renderer 不碰本地文件**：继续遵守 Main / Preload / Renderer 边界，文件访问、路径校验、Runtime 启动都在 Main 侧完成。
-5. **服务端先最小可用**：Server 先实现 Workspace Context append-only 同步和 Pi Agent 摘要生成，不先做复杂企业管理。
+5. **服务端先最小可用**：Server 先实现 ContextItem append-only 同步和 Server System Agent 分层整理 WorkspaceContextPack，不先做复杂企业管理。
 6. **UI 保持稳定**：当前三栏布局和右侧 Document Workspace 布局保持不变，主要改数据流与模块边界。
 
 ## 4. 阶段计划总览
@@ -85,9 +86,11 @@ Server Pi Agent 读取团队共享 Context
 | Phase 0 | 架构冻结与任务拆分 | ✅ 已完成 | 锁定 MVP 数据模型、IPC、Server API 草案 | `docs/architecture/splitspace-mvp-phase0-foundation.md` |
 | Phase 1 | 本地 Workspace 持久化 | ✅ 已完成 | 去除关键路径 fixture 依赖，支持真实 Workspace 创建和恢复 | 本地 Workspace store、创建/切换 API、路径边界校验、snapshot 恢复 |
 | Phase 2 | Task 执行闭环 | ✅ 已完成 | 让 Task 成为 Agent Runtime 的执行入口 | Task 创建、TaskRun、Runtime output、错误状态 |
-| Phase 3 | Context 沉淀管线 | 🟡 部分完成 | 把人和 Agent 的工作过程写入 ContextItem | Context Feed、ContextRef、Document to Context |
-| Phase 4 | Context Sync 最小版 | 🟡 部分完成 | 支持团队共享 Workspace Context | Outbox、push/pull、Server append-only API |
-| Phase 5 | Server Pi Agent 与 Inbox | 🟡 部分完成 | 服务端基于 Context 生成摘要和推送 | Summary / QA、Inbox push、状态回写 |
+| Phase 3 | ContextItem 原子贡献管线 | 🟡 部分完成 | 按 Task Context Formation Policy 把任务目标、过程、变更、输出和验证结果写入 ContextItem | Context Feed、ContextRef、Document to Context、Formation Policy |
+| Phase 3.5 | Context 引用与读取模型重构 | ✅ 已完成 | 区分 Workspace Context / Task Context，引入 TaskContextLink、LocalContextLink 和 ContextResolver | 可控的本地 Context 读取闭环 |
+| Phase 4 | ContextItem Sync 最小版 | ✅ 已完成 | 支持 ContextItem 与 TaskContextLink 增量同步；WorkspaceContextPack metadata 随 Server System Agent 阶段扩展 | 派生 Outbox、push/pull/ack、Server append-only API |
+| Phase 4.5 | Shared Artifact Sync | ⏳ 未开始 | 将本地 Link 转化为团队可共享 Artifact，支持跨电脑和 Server System Agent 读取 | Artifact metadata、upload/download/cache |
+| Phase 5 | Server System Agent 与 Inbox | 🟡 部分完成 | 服务端基于 ContextItem + Artifact 整理 WorkspaceContextPack，并生成摘要、QA 和 Inbox 推送 | WorkspaceContextPack、Summary / QA、Inbox push、状态回写 |
 | Phase 6 | 验收与硬化 | 🟡 部分完成 | 完成第一期 MVP 验收路径 | Smoke test、typecheck、回归清单、演示脚本 |
 
 ## 5. Phase 0：架构冻结与任务拆分
@@ -104,7 +107,7 @@ Server Pi Agent 读取团队共享 Context
 | P0-0.2 | 定义 Task 生命周期 | ✅ 已完成 | 已在 Phase 0 基础设计中冻结 Task / TaskRun 状态机 | `docs/architecture/splitspace-mvp-phase0-foundation.md` 第 3 节 |
 | P0-0.3 | 定义 ContextItem 写入规则 | ✅ 已完成 | 已输出事件到 ContextItem 的写入映射表 | `docs/architecture/splitspace-mvp-phase0-foundation.md` 第 4 节 |
 | P0-0.4 | 定义 Sync API 草案 | ✅ 已完成 | 已定义 Push / Pull API、游标、幂等和冲突策略草案 | `docs/architecture/splitspace-mvp-phase0-foundation.md` 第 5 节 |
-| P0-0.5 | 定义 Pi Agent 输入输出 | ✅ 已完成 | 已定义 Summary / QA request-response schema 与输出约束 | `docs/architecture/splitspace-mvp-phase0-foundation.md` 第 6 节 |
+| P0-0.5 | 定义 Server System Agent 输入输出 | ✅ 已完成 | 已定义 Summary / QA request-response schema 与输出约束 | `docs/architecture/splitspace-mvp-phase0-foundation.md` 第 6 节 |
 
 ### 5.3 不做事项
 
@@ -114,7 +117,7 @@ Server Pi Agent 读取团队共享 Context
 
 ### 5.4 Phase 0 产出
 
-Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-foundation.md`。该文档冻结了领域模型差异、Task 生命周期、ContextItem 写入规则、Sync API 草案和 Pi Agent 输入输出 schema。
+Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-foundation.md`。该文档冻结了领域模型差异、Task 生命周期、ContextItem 写入规则、Sync API 草案和 Server System Agent 输入输出 schema。
 
 ## 6. Phase 1：本地 Workspace 持久化
 
@@ -173,7 +176,7 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 
 ### 8.1 目标
 
-把 Splitspace 从“会话工具”推进到“Workspace Context 协作空间”：所有关键工作行为都能沉淀为 ContextItem，并可被人和 Agent 复用。
+把 Splitspace 从“会话工具”推进到“ContextItem 协作空间”：所有关键工作行为都能沉淀为 ContextItem，并可被人和 Agent 复用。
 
 ### 8.2 ContextItem 生成规则
 
@@ -185,7 +188,7 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 | Markdown 文档 | `document` | 记录文档路径、摘要、版本信息 |
 | 文件引用 | `file_ref` | 记录被加入 Task Context 的文件 |
 | 人工决策 | `decision` | 记录为什么这么做，而不仅是做了什么 |
-| Pi Agent 摘要 | `summary` | Server Agent 生成的 Workspace Summary |
+| Server System Agent 摘要 | `summary` | Server Agent 生成的 Workspace Summary |
 | Inbox 推送 | `notification` | Inbox 消息对应的 Context 来源 |
 
 ### 8.3 工作项
@@ -212,70 +215,175 @@ Phase 0 已完成，正式产出为：`docs/architecture/splitspace-mvp-phase0-f
 - `npm run build`：通过，覆盖 Renderer、Main 与 Preload TypeScript 编译。
 - 已知构建提示：Vite chunk size warning，属于打包体积提示，不阻塞 Phase 3 验收。
 
+## 8.6 Phase 3.5：Context 引用与读取模型重构
+
+### 8.6.1 目标
+
+根据 `docs/key-technical-design/splitspace-context-injection-sharing-technical-plan.md`，把当前 Context Feed 从“ContextItem 直接挂 taskId”的临时模型，升级为更清晰的两层模型：
+
+```text
+ContextItem = Workspace 级上下文条目
+TaskContextLink = Task 对 ContextItem 的引用关系
+```
+
+同时引入 `LocalContextLink` 和 `ContextResolver`，解决以下问题：
+
+- Workspace 内文件与外部文件的加入 Context 语义不同。
+- 同一文档不能在同一个 Workspace 中重复注入，但可以被多个 Task 引用。
+- Task Agent 读取 Context 时不能直接越权读取任意本地路径。
+- Local Link 的本机授权信息需要保存在 Splitspace 应用数据目录，而不是 Workspace 根目录。
+
+### 8.6.2 工作项
+
+| 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
+|---|---|---|---|---|
+| P0-3.5.1 | 补充 `TaskContextLink` 类型与存储 | ✅ 已完成 | Shared + Main | 新增 `TaskContextLink` 类型；Main 可 create/list/delete；同一 Task 可关联多个 ContextItem |
+| P0-3.5.2 | 重构 Task / Workspace Context 查询 | ✅ 已完成 | Main + Renderer | Workspace 模式查询 `ContextItem`；Task 模式通过 `TaskContextLink` 查询关联 ContextItem |
+| P0-3.5.3 | 补充 `LocalContextLink` 类型与本地保存位置 | ✅ 已完成 | Shared + Main | Local Link 保存在 app data 的 `workspaces/{workspaceId}/context-links.json`，不写入 Workspace 根目录 |
+| P0-3.5.4 | 文档加入 Context 分流 | ✅ 已完成 | Main + Renderer | Workspace 内文档创建 `Context Reference`；外部文档创建 `Context Injection + LocalContextLink` |
+| P0-3.5.5 | 文档去重与多 Task 引用 | ✅ 已完成 | Main | 同一 Workspace 下同一 sourcePath 只创建一个 document ContextItem；不同 Task 只新增 `TaskContextLink` |
+| P0-3.5.6 | 实现 `ContextResolver` 最小版 | ✅ 已完成 | Main | Agent 读取 Context 时通过 Resolver 获取内容；Resolver 校验 Workspace、TaskContextLink、LocalContextLink 权限 |
+| P0-3.5.7 | 接入 Agent Runtime Prompt / 临时上下文文件 | ✅ 已完成 | Main | TaskRun 启动前获取 `AgentContextPackage`，小文本注入 Prompt，大文档生成受控临时上下文文件 |
+| P1-3.5.8 | Context Feed 删除语义拆分 | ✅ 已完成 | Renderer + Main | “从 Task 移除”只删除 `TaskContextLink`；“从 Workspace 删除”删除 ContextItem 并清理引用 |
+| P1-3.5.9 | Local Link 状态检查 | ✅ 已完成 | Main + Renderer | 可检测 `available`、`changed`、`missing`、`permission_denied`，并在 Context Feed 中展示 |
+| P1-3.5.10 | 本地 Context 模型测试 | ✅ 已完成 | Test | 当前仓库无测试框架；已通过 `npm run typecheck`、`npm run build` 和 `npm run server:typecheck` 验证类型与构建闭环 |
+
+### 8.6.3 验收场景
+
+1. 在当前 Workspace 内打开文档并加入 Context，只创建 Context Reference，不创建 LocalContextLink。
+2. 在当前 Task 中加入外部文档，创建 document ContextItem、LocalContextLink 和 TaskContextLink。
+3. 同一外部文档再次加入同一 Workspace，不重复创建 document ContextItem。
+4. 同一文档可被 Task A 和 Task B 同时引用。
+5. 从 Task A 移除该文档，不影响 Task B 和 Workspace Context。
+6. Agent 在 Task 中能通过 ContextResolver 读取已关联文档内容。
+7. 未加入 Context 的外部路径仍然无法被 Agent 读取。
+8. 从 Task 视图移除 Context 时，只软删除当前 Task 的 TaskContextLink；ContextItem、LocalContextLink 和本地镜像文件继续保留。
+9. 从 Workspace 视图删除 Context 时，删除 Workspace 级 ContextItem，软删除所有关联 TaskContextLink；如果是外部文件 Context，同步删除 LocalContextLink 和本地镜像文件。
+10. 删除引入的外部文件 Context 时，只删除 Splitspace 内的 ContextItem、TaskContextLink、LocalContextLink 和本地镜像；不删除用户真实源文件。
+11. 删除会话 / 任务时，软删除该 Task 的 TaskContextLink；Workspace 级 ContextItem 和外部文件镜像继续保留，只有历史遗留的 task-scoped ContextItem 需要同步清理。
+12. 删除 Workspace 时，删除该 Workspace 下的 ContextItem、TaskContextLink、LocalContextLink 和本地镜像；不删除用户真实源文件。
+13. 关闭右侧 Markdown 标签页时，只关闭 UI 标签，不删除 ContextItem、TaskContextLink、LocalContextLink 或本地镜像。
+14. 用户在 Splitspace 外部删除真实源文件时，系统不自动删除已注入的 Context；LocalContextLink 标记为 `missing` 或 `permission_denied`，本地镜像继续作为已授权快照供 Agent 读取，后续可通过批量整理功能清理。
+
 ## 9. Phase 4：Context Sync 最小版
 
 ### 9.1 目标
 
-实现 Splitspace 与 ccgui 的关键差异：Workspace Context 能在团队内共享。第一期不追求复杂冲突处理，采用 append-only ContextItem 同步。
+实现 Splitspace 与 ccgui 的关键差异：ContextItem 与 WorkspaceContextPack 能在团队内共享。第一期不追求复杂冲突处理，采用 append-only ContextItem 同步。
 
 ### 9.2 最小同步模型
 
 ```text
-Client ContextItem created
+Task Context 过程产生 ContextItem
   ↓
-写入本地 store
+按 Task Context Formation Policy 设置 contributionState
   ↓
-生成 SyncOutboxItem
+写入本地 store 并生成 SyncOutboxItem
   ↓
-push 到 Server
+push ContextItem / TaskContextLink / artifact metadata 到 Server
   ↓
-Server append-only 保存
+Server append-only 保存并分配 serverVersion
   ↓
-其他成员 pull updates
+Server System Agent 生成 WorkspaceContextPack
   ↓
-写入本地 Context store
+其他成员 pull ContextItem 与 WorkspaceContextPack metadata
 ```
 
 ### 9.3 工作项
 
 | 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
 |---|---|---|---|---|
-| P0-4.1 | 实现 SyncOutbox 持久化 | ⏳ 未开始 | Main | pending/syncing/synced/failed 状态可恢复 |
-| P0-4.2 | 定义 Server sync API | 🟡 部分完成 | Server | 架构文档已有模块和职责，尚缺 `pushContextItems`、`pullContextItems`、`ack` 具体协议 |
-| P0-4.3 | Client push pending | 🟡 部分完成 | Main | `SyncService.pushPending` 已有本地模拟，未推送真实 Server |
-| P0-4.4 | Client pull updates | 🟡 部分完成 | Main | `SyncService.pullUpdates` 已有占位返回，未拉取真实远端数据 |
-| P0-4.5 | Sync 状态展示 | 🟡 部分完成 | Renderer | 共享类型和 service 可返回状态，UI 展示仍需接入 |
-| P0-4.6 | 失败重试 | ⏳ 未开始 | Main | 网络失败后可重试，不丢 ContextItem |
+| P0-4.1 | 实现 SyncOutbox 持久化 | ✅ 已完成 | Main | 通过 ContextItem / TaskContextLink 的 `syncState` 和 deterministic outboxItemId 派生 outbox，pending/failed 状态可恢复 |
+| P0-4.2 | 定义 Server sync API | ✅ 已完成 | Server | 已实现 `/sync/push`、`/sync/pull`、`/sync/ack`，支持 serverVersion 游标和 outbox 幂等 |
+| P0-4.3 | Client push pending | ✅ 已完成 | Main | `SyncService.pushPending` 可自动 dev-login、创建/绑定远端 Workspace，并推送真实 Server |
+| P0-4.4 | Client pull updates | ✅ 已完成 | Main | `SyncService.pullUpdates` 可按 `afterVersion` 拉取远端 ContextItem / TaskContextLink，并 ack 游标 |
+| P0-4.5 | Sync 状态展示 | ✅ 已完成 | Renderer | 左侧 Workspace 区域展示 pending/synced/failed 状态，并提供当前 Workspace 的手动 push + pull 同步入口 |
+| P0-4.6 | 失败重试 | ✅ 已完成 | Main | 网络失败后标记 failed，后续 `pushPending` 可基于同一 deterministic outboxItemId 重试 |
+| P0-4.7 | Task Context Formation Policy 同步 | ✅ 已完成 | Main + Renderer | Workspace Policy 可持久化；Task goal、Agent output、Decision 生成时按 off / candidate / auto 设置 contributionState |
+| P0-4.8 | ContextItem 增强字段同步 | ✅ 已完成 | Shared + Main + Server | Sync 支持 sourceTaskId、sourceMessageId、sourceAgentRunId、sourceContextItemIds、source、contributionState |
 
 ### 9.4 验收场景
 
 1. A 成员创建 Task 并让 Agent 输出结果。
 2. A 客户端 push ContextItem 到 Server。
-3. B 成员 pull 后能看到该 Task 和 Agent 输出。
+3. B 成员 pull 后能看到该 Task 产生的 ContextItem。
 4. 离线时 ContextItem 留在 outbox，恢复后继续同步。
+5. ContextItem 的 sourceTaskId、contributionState 和 sourceContextItemIds 能在 Server 端保留。
+6. Server 返回的 ContextItem 增量可按 serverVersion 合并到本地；WorkspaceContextPack metadata 拉取进入 Phase 5。
 
-## 10. Phase 5：Server Pi Agent 与 Inbox
+## 9.5 Phase 4.5：Shared Artifact Sync
+
+### 9.5.1 目标
+
+解决团队共享 ContextItem 的关键问题：当 ContextItem 引用的是本机文件，其他成员和 Server System Agent 不能依赖该成员电脑上的 `sourcePath`。因此，Context Sync 阶段必须把需要共享的本地 Link 转化为可同步、可下载、可被 Server System Agent 读取的 `SharedContextArtifact`。
+
+```text
+LocalContextLink
+  ↓ Context Sync
+SharedContextArtifact
+  ↓
+其他成员 Artifact Cache / Server System Agent
+```
+
+### 9.5.2 工作项
+
+| 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
+|---|---|---|---|---|
+| P0-4.5.1 | 定义 `SharedContextArtifact` 类型 | ⏳ 未开始 | Shared + Server | 支持 `original_file`、`extracted_text`、`markdown_snapshot`、`json_snapshot`、`thumbnail`、`index_manifest` 类型 |
+| P0-4.5.2 | 本地 Artifact manifest 生成 | ⏳ 未开始 | Main | Sync 前为需要共享的 document/file_ref 生成 artifact manifest、contentHash、mimeType、byteSize |
+| P0-4.5.3 | Artifact upload API | ⏳ 未开始 | Server | Client 可上传 artifact 文件和 metadata；Server 返回 artifactId / storageKey |
+| P0-4.5.4 | SyncOutbox 接入 artifact | ⏳ 未开始 | Main | `ContextItem` push 前确保关联 artifact 已上传；失败时 outbox 标记 failed 并可重试 |
+| P0-4.5.5 | Artifact download/cache | ⏳ 未开始 | Main | 其他成员 pull Context 后可按需下载 artifact 到 app data cache |
+| P0-4.5.6 | Resolver 读取 artifact fallback | ⏳ 未开始 | Main | 本机 sourcePath 不存在时，Resolver 按 local artifact cache → remote artifact 顺序读取 |
+| P0-4.5.7 | Artifact stale 检测 | ⏳ 未开始 | Main + Renderer | sourceHash 变化后标记 artifact `stale`，Context Feed 提示重新同步 |
+| P0-4.5.8 | Server System Agent artifact 读取协议 | ⏳ 未开始 | Server | Server System Agent 可读取 ContextItem + Artifact Store，用于生成 WorkspaceContextPack / Summary / QA / Inbox |
+| P1-4.5.9 | Artifact 清理策略 | ⏳ 未开始 | Main + Server | ContextItem 删除或无引用后，artifact cache 可安全清理；Server 保留策略可配置 |
+| P1-4.5.10 | Artifact 安全策略 | ⏳ 未开始 | Main + Server | 拦截 `.env`、密钥、证书、系统目录和超大文件，避免敏感文件进入团队共享 |
+
+### 9.5.3 验收场景
+
+1. 成员 A 把本机外部文档加入 Workspace，形成 document/file_ref ContextItem。
+2. A 同步 ContextItem 时上传 Shared Artifact。
+3. 成员 B pull ContextItem 后没有 A 的 sourcePath，但能下载 artifact 并在 Task 中引用。
+4. A 修改原始文档后，系统标记 artifact stale，并允许重新同步。
+5. Server System Agent 不依赖 A 的电脑，也能读取 Shared Artifact 并生成 WorkspaceContextPack / Summary / QA。
+
+### 9.5.4 与 Phase 4 的依赖关系
+
+Phase 4 解决 Context metadata 同步，Phase 4.5 解决 Context 文件材料同步。两者关系如下：
+
+```text
+Phase 4:
+ContextItem / TaskContextLink / sync metadata
+
+Phase 4.5:
+LocalContextLink → SharedContextArtifact → artifact cache
+```
+
+如果没有 Phase 4.5，团队成员只能看到 Context 记录，但无法稳定读取跨电脑文档内容；如果没有 Phase 4，Artifact 没有可追踪、可授权、可引用的 Context metadata。
+
+## 10. Phase 5：Server System Agent 与 Inbox
 
 ### 10.1 目标
 
-接入 Server 端 Pi Agent，让它扮演 Workspace Agent / 团队管理 Agent，持续读取团队共享 Context，生成可行动的信息，并推送到成员 Inbox。
+接入 Server System Agent，让它扮演团队上下文整理 Agent，持续读取已同步 ContextItem 与 Shared Artifact，生成 WorkspaceContextPack 和可行动信息，并推送到成员 Inbox。
 
-### 10.2 Pi Agent 职责
+### 10.2 Server System Agent 职责
 
 | 能力 | 输出 | 进入哪里 |
 |---|---|---|
-| Workspace Summary | 当前进展、已完成、进行中 | `ContextItem: summary` + Inbox |
+| Workspace Context Pack | Summary / Detail / Evidence | `ContextItem: workspace_context_pack` + Server metadata |
 | Risk Detection | 风险、阻塞、缺失信息 | `ContextItem: summary/risk` + Inbox |
 | Pending Decision | 需要人确认的事项 | `ContextItem: notification` + Inbox |
 | QA | 回答成员关于团队 Context 的问题 | Inbox 系统会话 |
-| Daily Focus | 今日重点和下一步建议 | Inbox + Workspace Context |
+| Daily Focus | 今日重点和下一步建议 | Inbox + WorkspaceContextPack |
 
 ### 10.3 工作项
 
 | 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
 |---|---|---|---|---|
-| P0-5.1 | Server Pi Agent service | ⏳ 未开始 | Server | 能读取 Workspace Context 并生成 summary |
-| P0-5.2 | Summary 写回 Context | 🟡 部分完成 | Server | fixture 中已有 summary ContextItem 示例，真实 Server 写回未实现 |
+| P0-5.1 | Server System Agent service | ⏳ 未开始 | Server | 能读取 ContextItem + Artifact，并生成 WorkspaceContextPack summary/detail/evidence |
+| P0-5.2 | WorkspaceContextPack 写回 | 🟡 部分完成 | Server | 生成 `workspace_context_pack` ContextItem，并记录 sourceContextItemIds、version、generatedAt |
 | P0-5.3 | Inbox item 生成 | 🟡 部分完成 | Server | fixture 中已有 summary/risk/pending_decision InboxItem 示例，真实生成未实现 |
 | P0-5.4 | Client Inbox pull / push | 🟡 部分完成 | Main + Renderer | Inbox 能读取本地 fixture/service，尚未接 Server 推送 |
 | P0-5.5 | Inbox 系统会话 | ✅ 已完成 | Renderer | 点击 Inbox 打开唯一系统会话，且不持久化为普通本地 Task |
@@ -284,9 +392,9 @@ Server append-only 保存
 
 ### 10.4 验收场景
 
-1. 团队产生多个 ContextItem。
-2. Pi Agent 生成 Workspace Summary。
-3. Summary 同时进入 Context 和成员 Inbox。
+1. 团队产生多个带 sourceTaskId / contributionState 的 ContextItem。
+2. Server System Agent 生成 WorkspaceContextPack Summary / Detail / Evidence。
+3. Summary 可进入 Context 和成员 Inbox。
 4. 成员点击 Inbox 消息，可追问“这个风险来自哪里”。
 5. 成员可跳转到来源 Task / ContextItem。
 
@@ -314,21 +422,22 @@ Server append-only 保存
 2. 邀请或模拟第二个成员
 3. 创建 Task，并选择本地 Agent Runtime
 4. Agent 执行并生成输出
-5. 输出进入 Workspace Context
+5. 输出按策略形成 ContextItem
 6. Context 同步到 Server
-7. 第二个成员看到共享 Context
-8. Server Pi Agent 生成 Summary / Risk / Pending Decision
+7. 第二个成员看到同步后的 ContextItem / WorkspaceContextPack
+8. Server System Agent 生成 Summary / Risk / Pending Decision
 9. 成员 Inbox 收到推送
-10. 成员在 Inbox 中追问 Pi Agent，并跳转到来源 Context
+10. 成员在 Inbox 中追问 Server System Agent，并跳转到来源 Context
 ```
 
 ## 12. 推荐实现顺序
 
 ### 12.1 最近三步
 
-1. **先做 Task service 与 TaskRun service**：把当前会话执行行为落到 Task 模型上。
-2. **再做 ContextItem 自动写入管线**：让 Task、消息、Agent 输出、文档引用都能沉淀为 Context。
-3. **最后接 Sync / Pi Agent / Inbox**：只有 Context 稳定后，Server Agent 和 Inbox 才有真实价值。
+1. **先补齐 ContextItem 形成策略**：按 Task Context Formation Policy，把任务目标、过程、变更、输出和验证结果稳定写入 ContextItem。
+2. **再接 Sync 与 Shared Artifact**：让 ContextItem、TaskContextLink、Artifact metadata 和 WorkspaceContextPack metadata 可增量同步。
+3. **然后接 WorkspaceContextPack 生成**：让 Server System Agent 基于 ContextItem + Artifact 输出 summary / detail / evidence 三层包。
+4. **最后接 Inbox 与新任务继承**：Inbox 使用 pack 摘要分发，创建 Task 时支持空 / 摘要 / 详细继承。
 
 ### 12.2 不建议立即投入的方向
 
@@ -336,17 +445,17 @@ Server append-only 保存
 |---|---|---|
 | Plate Lite 完整编辑器 | 会占用大量前端实现成本，且不是 MVP 闭环关键 | Context 闭环跑通后 |
 | PDF / DOCX / Image 完整 Viewer | 是 Document Workspace 扩展能力，不是第一期验证主线 | Phase 1.x |
-| 多 Agent 自动编排 | 第一阶段只需预留 TaskRun / AgentRun 结构 | Pi Agent 和单 Runtime 闭环稳定后 |
-| 复杂组织、部门、审批 | 会把产品拉回传统 SaaS | 团队共享 Context 验证成功后 |
-| Git 深度集成 | 价值很大，但不是共享 Context 最小闭环的前置条件 | Phase 1.1 |
+| 多 Agent 自动编排 | 第一阶段只需预留 TaskRun / AgentRun 结构 | Server System Agent 和单 Runtime 闭环稳定后 |
+| 复杂组织、部门、审批 | 会把产品拉回传统 SaaS | ContextItem / WorkspaceContextPack 团队共享验证成功后 |
+| Git 深度集成 | 价值很大，但不是 ContextItem 共享最小闭环的前置条件 | Phase 1.1 |
 
 ## 13. 里程碑拆分
 
 | 里程碑 | 当前状态 | 完成标志 | 核心风险 |
 |---|---|---|---|
 | M1：本地可用 | 🟡 部分完成 | Workspace、Task、Runtime、Context 本地闭环可跑 | Task 与会话边界不清 |
-| M2：团队共享 | ⏳ 未开始 | ContextItem 可 push/pull，两个客户端可看到同一 Context | Sync 模型过复杂或数据冲突 |
-| M3：Pi Agent 有价值 | 🟡 部分完成 | Pi Agent 能基于真实 Context 生成团队认可的 Summary / Risk | 当前仅有 fixture / 模拟回复，Context 质量不足导致 Agent 泛泛回答 |
+| M2：团队共享 | ⏳ 未开始 | ContextItem 可 push/pull，两个客户端可看到同一批 ContextItem 与 WorkspaceContextPack | Sync 模型过复杂或数据冲突 |
+| M3：Server System Agent 有价值 | 🟡 部分完成 | Server System Agent 能基于真实 ContextItem + Artifact 生成团队认可的 WorkspaceContextPack / Summary / Risk | 当前仅有 fixture / 模拟回复，Context 质量不足导致 Agent 泛泛回答 |
 | M4：Inbox 成为入口 | 🟡 部分完成 | 成员愿意通过 Inbox 接收和追问团队信息 | Inbox 仍可能停留在本地模拟系统会话 |
 | M5：MVP 可演示 | ⏳ 未开始 | 10 分钟内完整跑通团队 + Agent 协作闭环 | 端到端链路不稳定 |
 
@@ -357,22 +466,28 @@ Server append-only 保存
 | P0 | Task service | ⏳ 未开始 | create/list/get/update Task |
 | P0 | TaskRun service | ⏳ 未开始 | Runtime 执行记录、状态、输出、错误 |
 | P0 | Task-bound conversation | 🟡 部分完成 | 中央会话已有任务形态，但未绑定真实 TaskId |
-| P0 | Context write pipeline | 🟡 部分完成 | 已有 ContextService 手动创建能力，自动写入管线未完成 |
+| P0 | ContextItem formation pipeline | 🟡 部分完成 | 已有 ContextService 手动创建能力；需按 Formation Policy 自动生成 goal/message/working_note/change_event/decision/agent_output/validation/follow_up |
+| P0 | TaskContextLink model | ✅ 已完成 | 区分 Workspace Context 与 Task Context，支持同一 ContextItem 被多个 Task 引用 |
+| P0 | LocalContextLink store | ✅ 已完成 | 外部文档授权引用保存在 Splitspace app data，不写入 Workspace 根目录 |
+| P0 | ContextResolver | ✅ 已完成 | Agent 通过 Resolver 读取 Context，不能直接越权读取 sourcePath |
+| P0 | Document Context Reference / Injection 分流 | ✅ 已完成 | Workspace 内文档只创建引用，外部文档创建 Local Link |
+| P0 | SharedContextArtifact model | ⏳ 未开始 | 团队共享形态，支持跨电脑和 Server System Agent 读取 |
+| P0 | Artifact upload/download/cache | ⏳ 未开始 | Context Sync 时上传 artifact，其他成员按需下载 cache |
 | P0 | Workspace local persistence | ⏳ 未开始 | 替代关键 fixture 数据 |
 | P0 | Sync outbox persistence | ⏳ 未开始 | ContextItem append-only 同步基础 |
-| P0 | Server sync API | ⏳ 未开始 | push / pull Workspace Context |
-| P0 | Pi Agent summary API | ⏳ 未开始 | 基于 Workspace Context 生成摘要和问答 |
+| P0 | Server sync API | ⏳ 未开始 | push / pull ContextItem、TaskContextLink、Artifact metadata、WorkspaceContextPack metadata |
+| P0 | Server System Agent workspace context API | ⏳ 未开始 | 基于 ContextItem + Artifact 生成 WorkspaceContextPack、摘要和问答 |
 | P0 | Inbox server integration | 🟡 部分完成 | 本地 Inbox service 和系统会话已具备，服务端推送、状态更新、source 跳转未完成 |
-| P1 | Decision ContextItem | ⏳ 未开始 | 最小决策记录能力 |
-| P1 | Document context ref | ⏳ 未开始 | 右侧文档加入 Task Context |
+| P1 | Decision ContextItem | 🟡 部分完成 | 已有 ContextItem 能力；仍需纳入 Formation Policy 和 Sync |
+| P1 | Document context ref | ✅ 已完成 | 右侧文档可加入 Task Context，并按引用 / Local Link 分流 |
 | P1 | Smoke tests | ⏳ 未开始 | 最小端到端验证 |
 
 ## 15. 成功标准
 
 第一期 MVP 成功不以功能数量衡量，而以以下结果衡量：
 
-1. **团队愿意把工作放进 Workspace**：真实 Task、文档、Agent 输出会持续进入 Context。
-2. **Agent 知道团队发生了什么**：Pi Agent 能准确回答进展、风险、阻塞、待决事项。
+1. **团队愿意把工作放进 Workspace**：真实 Task、文档、Agent 输出会按策略持续形成 ContextItem。
+2. **Agent 知道团队发生了什么**：Server System Agent 能基于 WorkspaceContextPack 准确回答进展、风险、阻塞、待决事项。
 3. **Inbox 产生实际价值**：成员不需要翻所有会话，也能知道团队重点和需要自己处理的事情。
-4. **Context 成为共享资产**：另一个成员或另一个 Agent 能继续复用之前的输出，而不是重新问一遍。
+4. **WorkspaceContextPack 成为共享资产**：另一个成员或另一个 Agent 能继续复用之前的输出，而不是重新问一遍。
 5. **Splitspace 与 ccgui 拉开差异**：不是本地多 Runtime Client，而是 AI-native 团队协作空间。

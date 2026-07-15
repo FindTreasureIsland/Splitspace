@@ -5,10 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
   ClaudeSendRequest,
+  AddDocumentToTaskContextRequest,
+  ContextContributionState,
   CreateTaskRequest,
   CreateContextItemRequest,
+  CreateTaskContextLinkRequest,
   CreateTaskRunRequest,
   CreateWorkspaceFromDirectoryResult,
+  DeleteTaskContextLinkRequest,
   ListContextItemsRequest,
   ListInboxItemsRequest,
   ListTaskRunsRequest,
@@ -21,6 +25,7 @@ import type {
   TerminalResizeRequest,
   TerminalWriteRequest,
   Task,
+  TaskContextFormationPolicy,
   TaskRun,
   UpdateTaskRequest,
   UpdateTaskRunRequest,
@@ -135,9 +140,9 @@ function registerIpcHandlers() {
   const sessionStateService = new SessionStateService(app.getPath('userData'));
   const markdownDocumentService = new MarkdownDocumentService();
   const claudeRuntimeService = new ClaudeRuntimeService();
-  const contextService = new ContextService(snapshot.contextItems, app.getPath('userData'));
+  const contextService = new ContextService(snapshot.contextItems, app.getPath('userData'), snapshot.taskContextLinks);
   const inboxService = new InboxService(snapshot.inboxItems);
-  const syncService = new SyncService(snapshot.syncOutboxItems);
+  const syncService = new SyncService(contextService, workspaceService);
   const taskService = new TaskService(snapshot.tasks, app.getPath('userData'));
   const taskRunService = new TaskRunService(snapshot.taskRuns, app.getPath('userData'));
   terminalService = new TerminalService(workspaceService);
@@ -145,11 +150,14 @@ function registerIpcHandlers() {
   const getSnapshot = () => ({
     ...snapshot,
     activeWorkspaceId: workspaceService.getActiveWorkspaceId(),
+    fileNodes: workspaceService.listFileNodes(),
     workspaces: workspaceService.list().map((workspace) => ({
       ...workspace,
       displayPath: workspaceService.resolveWorkspaceDisplayPath(workspace.id)
     })),
     contextItems: contextService.listItems(),
+    taskContextLinks: contextService.listTaskLinks({ workspaceId: '', taskId: '' }, true),
+    localContextLinks: contextService.listLocalLinks(),
     tasks: taskService.list(),
     taskRuns: taskRunService.list()
   });
@@ -190,11 +198,18 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:sessions:getState', getSessionState);
   ipcMain.handle('splitspace:sessions:saveState', saveSessionState);
 
-  const createTaskContextItem = (task: Task) =>
-    contextService.createItem({
+  const createTaskContextItem = (task: Task) => {
+    const formation = getFormationDecision(task.workspaceId, 'taskGoal');
+    if (!formation) {
+      return null;
+    }
+    const item = contextService.createItem({
       workspaceId: task.workspaceId,
-      type: 'task',
+      type: 'task_goal',
       sourceId: task.id,
+      sourceTaskId: task.id,
+      source: 'user',
+      contributionState: formation,
       summary: `创建任务：${task.title}`,
       payload: {
         taskId: task.id,
@@ -205,9 +220,17 @@ function registerIpcHandlers() {
         createdBy: task.createdBy
       }
     });
+    contextService.createTaskLink({ workspaceId: task.workspaceId, taskId: task.id, contextItemId: item.id, relation: 'input', createdBy: task.createdBy });
+    return item;
+  };
 
   const createAgentOutputContextItem = (task: Task, taskRun: TaskRun, fallbackSummary: string) => {
     if (taskRun.outputContextItemId) {
+      return null;
+    }
+
+    const formation = getFormationDecision(task.workspaceId, 'agentOutput');
+    if (!formation) {
       return null;
     }
 
@@ -218,6 +241,11 @@ function registerIpcHandlers() {
       workspaceId: task.workspaceId,
       type: 'agent_output',
       sourceId: taskRun.id,
+      sourceTaskId: task.id,
+      sourceAgentRunId: taskRun.id,
+      sourceContextItemIds: taskRun.inputContextItemIds,
+      source: 'agent',
+      contributionState: taskRun.status === 'success' ? formation : 'candidate',
       summary: `Agent 输出：${createContextSummary(summarySource)}`,
       payload: {
         taskId: task.id,
@@ -229,7 +257,18 @@ function registerIpcHandlers() {
       }
     });
     taskRunService.update({ id: taskRun.id, outputContextItemId: contextItem.id });
+    contextService.createTaskLink({ workspaceId: task.workspaceId, taskId: task.id, contextItemId: contextItem.id, relation: 'output' });
     return contextItem;
+  };
+
+  const getFormationDecision = (workspaceId: string, key: keyof TaskContextFormationPolicy): ContextContributionState | null => {
+    const workspace = workspaceService.list().find((candidate) => candidate.id === workspaceId);
+    const policy = workspace?.settings?.taskContextFormationPolicy;
+    const mode = (typeof key === 'string' ? policy?.[key as keyof typeof policy] : undefined) ?? policy?.defaultMode ?? 'auto';
+    if (mode === 'off') {
+      return null;
+    }
+    return mode === 'candidate' ? 'candidate' : 'accepted';
   };
 
   ipcMain.handle('splitspace:tasks:list', (_, request?: ListTasksRequest) => taskService.list(request));
@@ -261,11 +300,28 @@ function registerIpcHandlers() {
       return { canceled: true };
     }
 
-    const documentPath = workspaceService.resolveDocumentPath(activeWorkspaceId, result.filePaths[0]);
+    const documentPath = activeWorkspaceId
+      ? (() => {
+          try {
+            return workspaceService.resolveDocumentPath(activeWorkspaceId, result.filePaths[0]);
+          } catch {
+            return path.resolve(result.filePaths[0]);
+          }
+        })()
+      : path.resolve(result.filePaths[0]);
     return { canceled: false, ...markdownDocumentService.read(documentPath) };
   };
   const readMarkdownDocument = (_: Electron.IpcMainInvokeEvent, request: ReadMarkdownDocumentRequest) => {
-    return markdownDocumentService.read(workspaceService.resolveDocumentPath(request.workspaceId, request.path));
+    try {
+      return markdownDocumentService.read(workspaceService.resolveDocumentPath(request.workspaceId, request.path));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Markdown document is not accessible.';
+      return {
+        path: request.path,
+        title: path.basename(request.path),
+        markdown: `> Splitspace 无法读取该文档。\n>\n> ${message}`
+      };
+    }
   };
   ipcMain.handle('splitspace:markdown:open', openMarkdownDocument);
   ipcMain.handle('splitspace:markdown:read', readMarkdownDocument);
@@ -275,6 +331,16 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:context:listItems', (_, request?: ListContextItemsRequest) => contextService.listItems(request));
   ipcMain.handle('splitspace:context:getItem', (_, id: string) => contextService.getItem(id));
   ipcMain.handle('splitspace:context:createItem', (_, request: CreateContextItemRequest) => contextService.createItem(request));
+  ipcMain.handle('splitspace:context:listTaskLinks', (_, request: { workspaceId: string; taskId: string }) => contextService.listTaskLinks(request));
+  ipcMain.handle('splitspace:context:createTaskLink', (_, request: CreateTaskContextLinkRequest) => contextService.createTaskLink(request));
+  ipcMain.handle('splitspace:context:deleteTaskLink', (_, request: DeleteTaskContextLinkRequest) => contextService.deleteTaskLink(request));
+  ipcMain.handle('splitspace:context:listLocalLinks', (_, workspaceId?: string) => contextService.listLocalLinks(workspaceId));
+  ipcMain.handle('splitspace:context:addDocumentToTask', (_, request: AddDocumentToTaskContextRequest) =>
+    contextService.addDocumentToTaskContext(request, workspaceService.resolveWorkspacePath(request.workspaceId))
+  );
+  ipcMain.handle('splitspace:context:resolveTaskContext', (_, request: { workspaceId: string; taskId: string }) =>
+    contextService.resolveTaskContextPackage(request, workspaceService.resolveWorkspacePath(request.workspaceId))
+  );
   ipcMain.handle('splitspace:context:deleteItem', (_, id: string) => contextService.deleteItem(id));
   ipcMain.handle('splitspace:context:deleteByTaskId', (_, taskId: string) => contextService.deleteByTaskId(taskId));
 
@@ -288,17 +354,19 @@ function registerIpcHandlers() {
   const sendClaudeMessage = (event: Electron.IpcMainInvokeEvent, request: ClaudeSendRequest) => {
     const runId = request.runId || randomUUID();
     const task = request.taskId ? taskService.get(request.taskId) : null;
+    const agentContext = task ? contextService.resolveTaskContextPackage({ workspaceId: task.workspaceId, taskId: task.id }, workspaceService.resolveWorkspacePath(task.workspaceId)) : undefined;
     const taskRun = task
       ? request.taskRunId
-        ? taskRunService.update({ id: request.taskRunId, status: 'running' }) ?? taskRunService.create({ taskId: task.id, runtimeProfileId: task.runtimeProfileId })
-        : taskRunService.create({ taskId: task.id, runtimeProfileId: task.runtimeProfileId })
+        ? taskRunService.update({ id: request.taskRunId, status: 'running', inputContextItemIds: agentContext?.items.map((item) => item.contextItemId) }) ??
+          taskRunService.create({ taskId: task.id, runtimeProfileId: task.runtimeProfileId, inputContextItemIds: agentContext?.items.map((item) => item.contextItemId) })
+        : taskRunService.create({ taskId: task.id, runtimeProfileId: task.runtimeProfileId, inputContextItemIds: agentContext?.items.map((item) => item.contextItemId) })
       : null;
 
     if (task) {
       taskService.update({ id: task.id, status: 'running', title: request.sessionTitle, goal: request.prompt });
     }
 
-    claudeRuntimeService.runTurn(runId, request, (streamEvent) => {
+    claudeRuntimeService.runTurn(runId, { ...request, agentContext }, (streamEvent) => {
       const enrichedEvent = taskRun ? { ...streamEvent, taskRunId: taskRun.id } : streamEvent;
 
       if (taskRun && streamEvent.type === 'chunk' && streamEvent.text) {

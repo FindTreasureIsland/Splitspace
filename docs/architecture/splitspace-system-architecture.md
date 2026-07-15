@@ -1,8 +1,10 @@
 # Splitspace 系统架构设计
 
-> 更新日期：2026-07-10  
-> 参考来源：`docs/architecture/splitspace-mvp-functional-inventory.md`、Splitspace 产品定位讨论、ccgui 本地多 Agent Runtime Client 参考。  
-> 技术方向：Electron Client + 轻量服务端同步层，兼顾本地 Agent Runtime 与团队共享 Context。  
+> 更新日期：2026-07-10
+> 参考来源：`docs/architecture/splitspace-mvp-functional-inventory.md`、Splitspace 产品定位讨论、ccgui 本地多 Agent Runtime Client 参考。
+> 相关方案：`docs/key-technical-design/splitspace-context-injection-sharing-technical-plan.md` 定义 Context 注入、文档 Link、Shared Artifact 和团队共享上下文读取方案。
+> Server 设计：`docs/architecture/splitspace-server-architecture.md` 定义服务端共享 Context Store、Shared Artifact、Pi Agent 与 Inbox 总体架构。
+> 技术方向：Electron Client + 轻量服务端同步层，兼顾本地 Agent Runtime 与团队共享 Context。
 > MVP 范围：Workspace、Task、Workspace Context、Agent Runtime、Context Sync、Pi Agent Workspace Summary / QA、Inbox。
 
 ## 1. 产品定位
@@ -11,7 +13,7 @@ Splitspace 是面向 AI-native 团队的新一代协作空间。它不是传统 
 
 - **协作是第一性原理**：所有功能都服务于 Human ↔ Human、Human ↔ Agent、Agent ↔ Agent 三种协作关系。
 - **Workspace 是协作场**：Workspace 对应一个本地目录映射，但产品意义上是团队和 Agent 共同工作的空间。
-- **Context 是核心资产**：文件、会话、任务、文档、决策、Agent 输出和操作历史共同形成 Workspace Context。
+- **Context 是核心资产**：Context 不是 Workspace 下所有文件的简单集合，而是在 Workspace 中围绕工作目标持续沉淀、被显式纳入或自动提取、可被 Agent 使用的相关信息集合。
 - **Task 是协作闭环**：Task 不是传统待办，而是人把具体目标交给 Agent Runtime 执行、审核并回写 Context 的最小单元。
 - **本地 Runtime + 团队共享 Context**：第一期先接入本地 Agent Runtime，但必须具备团队共享 Context 能力，这是 Splitspace 与 ccgui 的关键差异。
 - **Inbox 是团队 Agent 的分发入口**：服务端 Pi Agent 以 Workspace Agent 的产品角色生成摘要、风险和待决事项，并进入成员 Inbox，而不是停留在被动查看的 Summary 页面。
@@ -22,7 +24,7 @@ Splitspace 是面向 AI-native 团队的新一代协作空间。它不是传统 
 
 ## 2. 架构原则
 
-1. **Context 优先于聊天**：会话、消息和输出都只是 Context Item 的来源，产品主线不是 Chat，而是 Workspace Context 的沉淀与复用。
+1. **Context 优先于聊天**：会话、消息和输出都只是 Context Source；只有被显式纳入、自动沉淀或系统提取后，才成为可复用的 Workspace Context / Task Context。
 2. **Workspace 是一等实体**：文件树、Task、Agent Run、Context Item、同步状态和成员都挂靠 Workspace。
 3. **Task 驱动 Agent 工作**：Agent Runtime 不直接漂浮在聊天框里，而是通过 Task 获取目标、输入 Context 和输出归档位置。
 4. **Renderer 只做状态投影**：React UI 通过 typed IPC 与 main process 交互，不直接访问 Node API 或本地文件系统。

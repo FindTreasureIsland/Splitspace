@@ -91,6 +91,12 @@ function buildClaudeArgs(request: ClaudeSendRequest, runId: string) {
     args.push('--permission-mode', permissionMode);
   }
 
+  for (const directory of request.agentContext?.allowedDirectories ?? []) {
+    if (directory.trim()) {
+      args.push('--add-dir', directory.trim());
+    }
+  }
+
   if (request.model?.trim()) {
     args.push('--model', request.model.trim());
   }
@@ -129,7 +135,9 @@ function buildClaudePrompt(request: ClaudeSendRequest) {
   return [
     'You are Claude Code running inside Splitspace, an Electron AI-native project space.',
     'Answer in the user language. Be concise, actionable, and preserve repository safety boundaries.',
+    'If Splitspace provides context files, read those files directly before answering questions that depend on their full content.',
     `Current session: ${request.sessionTitle}`,
+    request.agentContext?.promptText ? `Resolved task context:\n${request.agentContext.promptText}` : '',
     history ? `Recent conversation:\n${history}` : '',
     `User message:\n${request.prompt}`
   ]
