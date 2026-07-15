@@ -7,6 +7,9 @@
   "description": "Electron prototype for the Splitspace AI-native project space.",
   "scripts": {
     "dev": "vite",
+    "server:build": "tsc -p server/api/tsconfig.json",
+    "server:typecheck": "tsc -p server/api/tsconfig.json --noEmit",
+    "server:dev": "npm run server:build && node server/api/dist/index.js",
     "build:electron": "tsc -p tsconfig.electron.json",
     "electron:dev": "npm run build:electron && concurrently -k \"npm run dev\" \"wait-on http://127.0.0.1:5173 && NODE_ENV=development electron .\"",
     "build": "tsc && vite build && tsc -p tsconfig.electron.json",

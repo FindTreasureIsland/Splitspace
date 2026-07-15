@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { UpdateWorkspaceSettingsRequest, Workspace } from '../../shared/domain.js';
+import type { FileNode, UpdateWorkspaceSettingsRequest, Workspace } from '../../shared/domain.js';
 
 interface WorkspaceStoreState {
   version: 1;
@@ -147,6 +147,15 @@ export class WorkspaceService {
     return targetPath;
   }
 
+  listFileNodes(workspaceId = this.state.activeWorkspaceId): FileNode[] {
+    const workspace = this.findWorkspace(workspaceId);
+    if (!workspace) {
+      return [];
+    }
+
+    return scanWorkspaceFileNodes(workspace);
+  }
+
   private readStore(seedWorkspaces: Workspace[], seedActiveWorkspaceId?: string): WorkspaceStoreState {
     try {
       const rawValue = readFileSync(this.storePath, 'utf8');
@@ -275,4 +284,66 @@ function countWorkspaceFiles(rootPath: string) {
   } catch {
     return 0;
   }
+}
+
+function scanWorkspaceFileNodes(workspace: Workspace): FileNode[] {
+  const rootPath = path.resolve(workspace.rootPath);
+  const ignoredNames = new Set([...(workspace.settings?.ignoredGlobs ?? []), 'node_modules', '.git', 'dist']);
+  const nodes: FileNode[] = [];
+  const maxNodes = 1200;
+  const maxDepth = 6;
+
+  const visit = (directoryPath: string, depth: number) => {
+    if (nodes.length >= maxNodes || depth > maxDepth) {
+      return;
+    }
+
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(directoryPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    const sortedEntries = entries
+      .filter((entry) => !ignoredNames.has(entry.name) && !entry.name.startsWith('.'))
+      .sort((left, right) => {
+        if (left.isDirectory() !== right.isDirectory()) {
+          return left.isDirectory() ? -1 : 1;
+        }
+        return left.name.localeCompare(right.name);
+      });
+
+    for (const entry of sortedEntries) {
+      if (nodes.length >= maxNodes) {
+        return;
+      }
+
+      const absolutePath = path.join(directoryPath, entry.name);
+      const relativePath = toPosixPath(path.relative(rootPath, absolutePath));
+      if (!relativePath || entry.isSymbolicLink()) {
+        continue;
+      }
+
+      const type = entry.isDirectory() ? 'directory' : 'file';
+      nodes.push({
+        id: `${workspace.id}:${relativePath}`,
+        path: relativePath,
+        name: entry.name,
+        type,
+        depth
+      });
+
+      if (type === 'directory') {
+        visit(absolutePath, depth + 1);
+      }
+    }
+  };
+
+  visit(rootPath, 0);
+  return nodes;
+}
+
+function toPosixPath(value: string) {
+  return value.replace(/\\/g, '/');
 }

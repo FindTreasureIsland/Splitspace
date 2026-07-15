@@ -1,5 +1,6 @@
 export type DocumentTab = {
   id: string;
+  workspaceId?: string;
   title: string;
   path: string;
   badge: string;
