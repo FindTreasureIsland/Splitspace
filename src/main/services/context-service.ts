@@ -12,6 +12,7 @@ import type {
   ListContextItemsRequest,
   LocalContextLink,
   LocalContextLinkStatus,
+  SharedContextArtifact,
   TaskContextLink,
   TaskContextRelation
 } from '../../shared/domain.js';
@@ -19,14 +20,14 @@ import type {
 export interface ContextSyncRecord {
   outboxItemId: string;
   workspaceId: string;
-  entityType: 'context_item' | 'task_context_link';
+  entityType: 'context_item' | 'task_context_link' | 'artifact_metadata';
   entityId: string;
   operation: 'create' | 'delete';
   payload: Record<string, unknown>;
 }
 
 export interface RemoteSyncChange {
-  entityType: 'context_item' | 'task_context_link';
+  entityType: 'context_item' | 'task_context_link' | 'artifact_metadata';
   operation: 'create' | 'delete';
   serverVersion: number;
   entity: Record<string, unknown>;
@@ -36,6 +37,7 @@ interface ContextStoreState {
   version: 1;
   contextItems: ContextItem[];
   taskContextLinks?: TaskContextLink[];
+  sharedContextArtifacts?: SharedContextArtifact[];
 }
 
 interface LocalContextLinkStoreState {
@@ -50,6 +52,7 @@ export class ContextService {
   private readonly localLinksRootPath: string;
   private items: ContextItem[];
   private taskContextLinks: TaskContextLink[];
+  private sharedContextArtifacts: SharedContextArtifact[];
 
   constructor(seedItems: ContextItem[] = [], userDataPath = process.cwd(), seedTaskContextLinks: TaskContextLink[] = []) {
     this.storePath = path.join(userDataPath, 'splitspace-context-items.json');
@@ -57,6 +60,7 @@ export class ContextService {
     const store = this.readStore(seedItems, seedTaskContextLinks);
     this.items = store.contextItems;
     this.taskContextLinks = store.taskContextLinks;
+    this.sharedContextArtifacts = store.sharedContextArtifacts;
     this.writeStore();
   }
 
@@ -91,6 +95,39 @@ export class ContextService {
 
   getItem(id: string) {
     return this.items.find((item) => item.id === id) ?? null;
+  }
+
+  countContextItemsBySyncState(workspaceId?: string) {
+    return this.items.reduce(
+      (counts, item) => {
+        if (workspaceId && item.workspaceId !== workspaceId) {
+          return counts;
+        }
+
+        if (item.deletedAt) {
+          if (!item.serverVersion || item.syncState === 'synced') {
+            return counts;
+          }
+          if (item.syncState === 'failed') {
+            counts.failed += 1;
+          } else {
+            counts.pending += 1;
+          }
+          return counts;
+        }
+
+        if (item.syncState === 'synced' && item.serverVersion) {
+          counts.synced += 1;
+        } else if (item.syncState === 'failed') {
+          counts.failed += 1;
+        } else {
+          counts.pending += 1;
+        }
+
+        return counts;
+      },
+      { pending: 0, synced: 0, failed: 0 }
+    );
   }
 
   createItem(request: CreateContextItemRequest) {
@@ -244,6 +281,64 @@ export class ContextService {
     return Array.from(workspaceIds).flatMap((id) => this.readLocalContextLinks(id));
   }
 
+  listArtifacts(request: { workspaceId?: string; contextItemId?: string } = {}) {
+    return this.sharedContextArtifacts.filter((artifact) => {
+      if (request.workspaceId && artifact.workspaceId !== request.workspaceId) {
+        return false;
+      }
+      if (request.contextItemId && artifact.contextItemId !== request.contextItemId) {
+        return false;
+      }
+      return artifact.status !== 'deleted';
+    });
+  }
+
+  upsertSharedArtifact(artifact: SharedContextArtifact) {
+    const existingIndex = this.sharedContextArtifacts.findIndex((candidate) => candidate.id === artifact.id);
+    if (existingIndex >= 0) {
+      this.sharedContextArtifacts[existingIndex] = { ...this.sharedContextArtifacts[existingIndex], ...artifact };
+    } else {
+      this.sharedContextArtifacts.unshift(artifact);
+    }
+    this.writeStore();
+  }
+
+  attachSharedArtifactToItem(artifact: SharedContextArtifact) {
+    const item = this.getItem(artifact.contextItemId);
+    if (!item || item.workspaceId !== artifact.workspaceId) {
+      return;
+    }
+    const currentRefs = Array.isArray(item.payload.sharedArtifacts) ? item.payload.sharedArtifacts.filter(isRecord) : [];
+    const nextRef = {
+      id: artifact.id,
+      artifactType: artifact.artifactType,
+      contentHash: artifact.contentHash,
+      byteSize: artifact.byteSize,
+      mimeType: artifact.mimeType,
+      status: artifact.status,
+      uploadedAt: artifact.uploadedAt
+    };
+    item.payload = {
+      ...item.payload,
+      sharedArtifacts: [nextRef, ...currentRefs.filter((ref) => ref.id !== artifact.id)]
+    };
+    item.updatedAt = new Date().toISOString();
+    item.syncState = 'pending';
+    this.writeStore();
+  }
+
+  cacheArtifactContent(artifact: SharedContextArtifact, content: Buffer) {
+    const contentPath = this.getArtifactContentPath(artifact);
+    mkdirSync(path.dirname(contentPath), { recursive: true });
+    writeFileSync(contentPath, content);
+    return contentPath;
+  }
+
+  getArtifactContentPath(artifact: SharedContextArtifact) {
+    const extension = path.extname(artifact.storageKey) || mimeExtension(artifact.mimeType) || '.bin';
+    return path.join(this.localLinksRootPath, safePathSegment(artifact.workspaceId), 'artifacts', safePathSegment(artifact.id), `content${extension}`);
+  }
+
   resolveTaskContextPackage(request: { workspaceId: string; taskId: string }, workspaceRootPath: string): AgentContextPackage {
     const workspaceRoot = path.resolve(workspaceRootPath);
     const links = this.listTaskLinks(request);
@@ -370,7 +465,7 @@ export class ContextService {
           payload: { id: item.id }
         }];
       }
-      if (item.syncState === 'synced') {
+      if (item.syncState === 'synced' && item.serverVersion) {
         return [];
       }
       return [{
@@ -456,6 +551,17 @@ export class ContextService {
     this.writeStore();
   }
 
+  markContextItemPendingForSync(contextItemId: string) {
+    const item = this.getItem(contextItemId);
+    if (!item || item.deletedAt) {
+      return false;
+    }
+    item.syncState = 'pending';
+    item.updatedAt = new Date().toISOString();
+    this.writeStore();
+    return true;
+  }
+
   applyRemoteChanges(changes: RemoteSyncChange[]) {
     for (const change of changes) {
       if (change.entityType === 'context_item') {
@@ -463,6 +569,9 @@ export class ContextService {
       }
       if (change.entityType === 'task_context_link') {
         this.applyRemoteTaskContextLink(change);
+      }
+      if (change.entityType === 'artifact_metadata') {
+        this.applyRemoteSharedArtifact(change);
       }
     }
     if (changes.length > 0) {
@@ -550,6 +659,19 @@ export class ContextService {
     }
   }
 
+  private applyRemoteSharedArtifact(change: RemoteSyncChange) {
+    const artifact = readRemoteSharedArtifact(change);
+    if (!artifact) {
+      return;
+    }
+    const existingIndex = this.sharedContextArtifacts.findIndex((candidate) => candidate.id === artifact.id);
+    if (existingIndex >= 0) {
+      this.sharedContextArtifacts[existingIndex] = { ...this.sharedContextArtifacts[existingIndex], ...artifact };
+    } else {
+      this.sharedContextArtifacts.unshift(artifact);
+    }
+  }
+
   private removeDuplicateDocumentItems(keepItem: ContextItem) {
     const documentKey = getContextItemDocumentKey(keepItem);
     if (!documentKey) {
@@ -632,7 +754,7 @@ export class ContextService {
       const checkedLink = this.upsertLocalContextLink(item.workspaceId, item.id, localLink.sourcePath);
       const mirrorPath = checkedLink.mirrorPath;
       if (!mirrorPath || !existsSync(mirrorPath)) {
-        return { content: `[Local context unavailable: ${checkedLink.status}; mirror is not available.]`, sourcePath: undefined, allowedDirectory: undefined, localStatus: checkedLink.status };
+        return this.resolveArtifactContent(item) ?? { content: `[Local context unavailable: ${checkedLink.status}; mirror is not available.]`, sourcePath: undefined, allowedDirectory: undefined, localStatus: checkedLink.status };
       }
       const statusNotice = checkedLink.status === 'available'
         ? 'Full external context is mirrored by Splitspace in this file.'
@@ -652,7 +774,10 @@ export class ContextService {
       }
       const resolvedPath = path.isAbsolute(documentPath) ? path.resolve(documentPath) : path.resolve(workspaceRoot, documentPath);
       if (!isPathInside(workspaceRoot, resolvedPath)) {
-        return { content: '[Context rejected: source path is outside the workspace and has no LocalContextLink.]', sourcePath: undefined, allowedDirectory: undefined };
+        return this.resolveArtifactContent(item) ?? { content: '[Context rejected: source path is outside the workspace and has no LocalContextLink.]', sourcePath: undefined, allowedDirectory: undefined };
+      }
+      if (!existsSync(resolvedPath)) {
+        return this.resolveArtifactContent(item) ?? { content: '[Context unavailable: workspace source file is missing and no artifact cache is available.]', sourcePath: undefined, allowedDirectory: undefined };
       }
       const workspaceRelativePath = toPosixPath(path.relative(workspaceRoot, resolvedPath));
       return {
@@ -663,6 +788,34 @@ export class ContextService {
     }
 
     return { content: summarizePayload(item), sourcePath: undefined, allowedDirectory: undefined };
+  }
+
+  private resolveArtifactContent(item: ContextItem) {
+    const artifact = this.selectReadableArtifact(item.id);
+    if (!artifact) {
+      return null;
+    }
+    const contentPath = this.getArtifactContentPath(artifact);
+    if (existsSync(contentPath)) {
+      return {
+        content: 'Full shared context is available from Splitspace artifact cache. Read it when the user asks about this context.',
+        sourcePath: contentPath,
+        allowedDirectory: path.dirname(contentPath),
+        localStatus: undefined
+      };
+    }
+    return {
+      content: `[Shared context artifact is available remotely but has not been cached on this device: ${artifact.id}. Run context sync to download it.]`,
+      sourcePath: undefined,
+      allowedDirectory: undefined,
+      localStatus: undefined
+    };
+  }
+
+  private selectReadableArtifact(contextItemId: string) {
+    return this.sharedContextArtifacts
+      .filter((artifact) => artifact.contextItemId === contextItemId && (artifact.status === 'uploaded' || artifact.status === 'stale'))
+      .sort((left, right) => artifactTypePriority(right.artifactType) - artifactTypePriority(left.artifactType) || right.uploadedAt.localeCompare(left.uploadedAt))[0] ?? null;
   }
 
   private syncLocalContextMirror(link: LocalContextLink): LocalContextLink {
@@ -702,21 +855,24 @@ export class ContextService {
       const parsed = JSON.parse(rawValue) as Partial<ContextStoreState>;
       const persistedItems = Array.isArray(parsed.contextItems) ? dedupeDocumentContextItems(parsed.contextItems.filter(isContextItemLike)) : [];
       const persistedLinks = Array.isArray(parsed.taskContextLinks) ? parsed.taskContextLinks.filter(isTaskContextLinkLike) : [];
+      const persistedArtifacts = Array.isArray(parsed.sharedContextArtifacts) ? parsed.sharedContextArtifacts.filter(isSharedContextArtifactLike) : [];
       return {
         contextItems: mergeSeedAndPersistedContextItems(seedItems, persistedItems),
-        taskContextLinks: mergeSeedAndPersistedTaskContextLinks(seedTaskContextLinks, persistedLinks)
+        taskContextLinks: mergeSeedAndPersistedTaskContextLinks(seedTaskContextLinks, persistedLinks),
+        sharedContextArtifacts: persistedArtifacts
       };
     } catch {
       return {
         contextItems: dedupeDocumentContextItems(seedItems),
-        taskContextLinks: [...seedTaskContextLinks]
+        taskContextLinks: [...seedTaskContextLinks],
+        sharedContextArtifacts: []
       };
     }
   }
 
   private writeStore() {
     mkdirSync(path.dirname(this.storePath), { recursive: true });
-    writeFileSync(this.storePath, JSON.stringify({ version: 1, contextItems: this.items, taskContextLinks: this.taskContextLinks }, null, 2), 'utf8');
+    writeFileSync(this.storePath, JSON.stringify({ version: 1, contextItems: this.items, taskContextLinks: this.taskContextLinks, sharedContextArtifacts: this.sharedContextArtifacts }, null, 2), 'utf8');
   }
 
   private getLocalContextLinkStorePath(workspaceId: string) {
@@ -808,6 +964,26 @@ function isLocalContextLinkLike(value: unknown): value is LocalContextLink {
   return typeof candidate.id === 'string' && typeof candidate.workspaceId === 'string' && typeof candidate.contextItemId === 'string' && typeof candidate.sourcePath === 'string';
 }
 
+function isSharedContextArtifactLike(value: unknown): value is SharedContextArtifact {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<SharedContextArtifact>;
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.workspaceId === 'string' &&
+    typeof candidate.contextItemId === 'string' &&
+    typeof candidate.artifactType === 'string' &&
+    typeof candidate.storageKey === 'string' &&
+    typeof candidate.contentHash === 'string' &&
+    typeof candidate.byteSize === 'number' &&
+    typeof candidate.mimeType === 'string' &&
+    typeof candidate.uploadedBy === 'string' &&
+    typeof candidate.uploadedAt === 'string' &&
+    typeof candidate.status === 'string'
+  );
+}
+
 function mergeSeedAndPersistedContextItems(seedItems: ContextItem[], persistedItems: ContextItem[]) {
   const merged = [...persistedItems];
   for (const seedItem of seedItems) {
@@ -885,6 +1061,56 @@ function isContributionState(value: unknown): value is NonNullable<ContextItem['
 
 function isTaskContextRelation(value: unknown): value is TaskContextRelation {
   return value === 'input' || value === 'output' || value === 'reference';
+}
+
+function readRemoteSharedArtifact(change: RemoteSyncChange): SharedContextArtifact | null {
+  const entity = change.entity;
+  const id = readRemoteString(entity.id);
+  const workspaceId = readRemoteString(entity.workspaceId);
+  const contextItemId = readRemoteString(entity.contextItemId);
+  const artifactType = readRemoteString(entity.artifactType);
+  const storageKey = readRemoteString(entity.storageKey);
+  const contentHash = readRemoteString(entity.contentHash);
+  const byteSize = typeof entity.byteSize === 'number' ? entity.byteSize : undefined;
+  const mimeType = readRemoteString(entity.mimeType);
+  const uploadedBy = readRemoteString(entity.uploadedBy);
+  const uploadedAt = readRemoteString(entity.uploadedAt);
+  const status = readRemoteString(entity.status);
+  if (!id || !workspaceId || !contextItemId || !artifactType || !storageKey || !contentHash || typeof byteSize !== 'number' || !mimeType || !uploadedBy || !uploadedAt || !status) {
+    return null;
+  }
+  return {
+    id,
+    workspaceId,
+    contextItemId,
+    artifactType: artifactType as SharedContextArtifact['artifactType'],
+    storageKey,
+    contentHash,
+    byteSize,
+    mimeType,
+    uploadedBy,
+    uploadedAt,
+    status: status as SharedContextArtifact['status'],
+    serverVersion: typeof entity.serverVersion === 'number' ? entity.serverVersion : change.serverVersion
+  };
+}
+
+function artifactTypePriority(type: SharedContextArtifact['artifactType']) {
+  if (type === 'original_file') return 6;
+  if (type === 'markdown_snapshot') return 5;
+  if (type === 'extracted_text') return 4;
+  if (type === 'json_snapshot') return 3;
+  if (type === 'index_manifest') return 2;
+  if (type === 'thumbnail') return 1;
+  return 0;
+}
+
+function mimeExtension(mimeType: string) {
+  if (mimeType.includes('markdown')) return '.md';
+  if (mimeType.startsWith('text/')) return '.txt';
+  if (mimeType === 'application/json') return '.json';
+  if (mimeType === 'application/pdf') return '.pdf';
+  return '';
 }
 
 function getLocalContextLinkStatus(sourcePath: string): LocalContextLinkStatus {

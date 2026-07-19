@@ -20,6 +20,7 @@ import type {
   PersistedSessionState,
   ReadMarkdownDocumentRequest,
   ReadMarkdownDocumentResult,
+  ReplyToInboxItemRequest,
   SplitspaceApi,
   SplitspaceSnapshot,
   SyncResult,
@@ -98,6 +99,7 @@ const context: SplitspaceApi['context'] = {
   createItem: (request: CreateContextItemRequest) => ipcRenderer.invoke('splitspace:context:createItem', request) as Promise<ContextItem>,
   listTaskLinks: (request) => ipcRenderer.invoke('splitspace:context:listTaskLinks', request),
   createTaskLink: (request: CreateTaskContextLinkRequest) => ipcRenderer.invoke('splitspace:context:createTaskLink', request),
+  linkWorkspaceToTask: (request) => ipcRenderer.invoke('splitspace:context:linkWorkspaceToTask', request),
   deleteTaskLink: (request: DeleteTaskContextLinkRequest) => ipcRenderer.invoke('splitspace:context:deleteTaskLink', request),
   listLocalLinks: (workspaceId?: string) => ipcRenderer.invoke('splitspace:context:listLocalLinks', workspaceId),
   addDocumentToTask: (request: AddDocumentToTaskContextRequest) => ipcRenderer.invoke('splitspace:context:addDocumentToTask', request),
@@ -108,13 +110,16 @@ const context: SplitspaceApi['context'] = {
 
 const inbox: SplitspaceApi['inbox'] = {
   listItems: (request?: ListInboxItemsRequest) => ipcRenderer.invoke('splitspace:inbox:listItems', request) as Promise<InboxItem[]>,
-  updateStatus: (request: UpdateInboxItemStatusRequest) => ipcRenderer.invoke('splitspace:inbox:updateStatus', request) as Promise<InboxItem | null>
+  updateStatus: (request: UpdateInboxItemStatusRequest) => ipcRenderer.invoke('splitspace:inbox:updateStatus', request) as Promise<InboxItem | null>,
+  reply: (request: ReplyToInboxItemRequest) => ipcRenderer.invoke('splitspace:inbox:reply', request)
 };
 
 const sync: SplitspaceApi['sync'] = {
   getStatus: (workspaceId?: string) => ipcRenderer.invoke('splitspace:sync:getStatus', workspaceId) as Promise<SyncStatus>,
   pushPending: (workspaceId?: string) => ipcRenderer.invoke('splitspace:sync:pushPending', workspaceId) as Promise<SyncResult>,
-  pullUpdates: (workspaceId?: string) => ipcRenderer.invoke('splitspace:sync:pullUpdates', workspaceId) as Promise<SyncResult>
+  pullUpdates: (workspaceId?: string) => ipcRenderer.invoke('splitspace:sync:pullUpdates', workspaceId) as Promise<SyncResult>,
+  waitForInboxUpdates: (workspaceId: string, timeoutMs?: number) => ipcRenderer.invoke('splitspace:sync:waitForInboxUpdates', workspaceId, timeoutMs) as Promise<SyncResult>,
+  bootstrapTeamWorkspaces: () => ipcRenderer.invoke('splitspace:sync:bootstrapTeamWorkspaces') as Promise<SyncResult>
 };
 
 const api: SplitspaceApi = {

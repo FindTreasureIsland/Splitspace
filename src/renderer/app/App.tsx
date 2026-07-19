@@ -77,6 +77,7 @@ type UiMessage = {
   role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   status: 'complete' | 'streaming' | 'error';
+  inboxItemId?: string;
   taskRunId?: string;
   blocks?: UiMessageBlock[];
 };
@@ -166,6 +167,8 @@ const sidebarResizeLimits = {
 };
 
 const rightSidebarAutoCollapseWidth = 1180;
+
+const defaultSyncIntervalMs = 30_000;
 
 const sessionPersistenceKey = 'splitspace.sessions.v1';
 
@@ -359,6 +362,8 @@ export function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [sessionsHydrated, setSessionsHydrated] = useState(false);
   const [previewHydrated, setPreviewHydrated] = useState(false);
+  const readingInboxItemIdsRef = useRef<Set<string>>(new Set());
+  const syncInFlightRef = useRef(false);
 
   const getRightSidebarMaxWidth = (leftCollapsed = isLeftSidebarCollapsed) => {
     const ratio = leftCollapsed ? sidebarResizeLimits.rightMaxRatioWhenLeftCollapsed : sidebarResizeLimits.rightMaxRatio;
@@ -548,6 +553,8 @@ export function App() {
     () => snapshot.workspaces.find((workspace) => workspace.id === snapshot.activeWorkspaceId) ?? snapshot.workspaces[0],
     [snapshot]
   );
+  const workspaceSyncIntervalMs = normalizeSyncIntervalMs(activeWorkspace?.settings?.syncIntervalMs);
+  const inboxSyncIntervalMs = normalizeSyncIntervalMs(activeWorkspace?.settings?.inboxSyncIntervalMs);
   const refreshSyncStatus = async (workspaceId = activeWorkspace?.id) => {
     if (!workspaceId || !window.splitspace?.sync) {
       setSyncStatus(null);
@@ -572,6 +579,18 @@ export function App() {
   const activeSessionRunId = activeSession ? activeRunIds[activeSession.id] : undefined;
   const visibleInboxItems = inboxItems.filter((item) => !activeWorkspace?.id || item.workspaceId === activeWorkspace.id);
   const unreadInboxCount = visibleInboxItems.filter((item) => item.status === 'unread').length;
+
+  useEffect(() => {
+    setSessions((current) =>
+      current.map((session) => {
+        if (session.id !== inboxSessionId) {
+          return session;
+        }
+        const nextSession = mergeInboxSessionMessages(session, visibleInboxItems, activeWorkspace);
+        return areMessagesEqual(session.messages, nextSession.messages) && session.workspaceId === nextSession.workspaceId ? session : nextSession;
+      })
+    );
+  }, [inboxItems, activeWorkspace?.id, activeWorkspace?.name]);
 
   useEffect(() => {
     void refreshSyncStatus(activeWorkspace?.id);
@@ -616,9 +635,11 @@ export function App() {
     }
     setActiveSessionId(sessionId);
     setOpenSessionTabIds((current) => (current.includes(sessionId) ? current : [...current, sessionId]));
+    void runWorkspaceSync({ silent: true, workspaceId: session?.workspaceId, reason: 'session-activate' });
   };
 
   const closeSessionTab = (sessionId: string) => {
+    const sessionToClose = sessions.find((session) => session.id === sessionId);
     const fallbackId = openSessionTabIds.find((id) => id !== sessionId) ?? sessions.find((session) => session.id !== sessionId)?.id ?? '';
     setOpenSessionTabIds((current) => {
       const next = current.filter((id) => id !== sessionId);
@@ -627,6 +648,7 @@ export function App() {
     if (activeSessionId === sessionId) {
       setActiveSessionId(fallbackId);
     }
+    void runWorkspaceSync({ silent: true, workspaceId: sessionToClose?.workspaceId, reason: 'session-close' });
   };
 
   const deleteSession = (sessionId: string) => {
@@ -910,16 +932,42 @@ export function App() {
   };
 
   const openInboxSession = () => {
-    const inboxSession = createInboxSession(visibleInboxItems);
+    const inboxSession = createInboxSession(visibleInboxItems, activeWorkspace);
     setSessions((current) => {
-      if (current.some((session) => session.id === inboxSessionId)) {
-        return current;
+      const existing = current.find((session) => session.id === inboxSessionId);
+      if (existing) {
+        return current.map((session) => (session.id === inboxSessionId ? mergeInboxSessionMessages(session, visibleInboxItems, activeWorkspace) : session));
       }
       return [inboxSession, ...current];
     });
     setActiveSessionId(inboxSessionId);
     setOpenSessionTabIds((current) => (current.includes(inboxSessionId) ? current : [...current, inboxSessionId]));
     setDraft('');
+  };
+
+  const markInboxItemAsRead = (inboxItemId: string) => {
+    const inboxItem = inboxItems.find((item) => item.id === inboxItemId);
+    if (!inboxItem || inboxItem.status !== 'unread' || readingInboxItemIdsRef.current.has(inboxItemId)) {
+      return;
+    }
+
+    readingInboxItemIdsRef.current.add(inboxItemId);
+    setInboxItems((current) => current.map((item) => (item.id === inboxItemId ? { ...item, status: 'read' } : item)));
+
+    void window.splitspace?.inbox
+      ?.updateStatus({ id: inboxItemId, status: 'read' })
+      .then((updated) => {
+        if (!updated) {
+          return;
+        }
+        setInboxItems((current) => current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+      })
+      .catch((error) => {
+        console.warn('Failed to mark inbox item as read.', error);
+      })
+      .finally(() => {
+        readingInboxItemIdsRef.current.delete(inboxItemId);
+      });
   };
 
   const refreshContextItems = async () => {
@@ -930,34 +978,155 @@ export function App() {
       window.splitspace.context.listItems(),
       window.splitspace.workspaces.getSnapshot()
     ]);
+    setSnapshot(snapshotValue);
     setContextItems(items);
+    setInboxItems(snapshotValue.inboxItems ?? []);
     setTaskContextLinks(snapshotValue.taskContextLinks ?? []);
     setLocalContextLinks(snapshotValue.localContextLinks ?? []);
   };
 
-  const syncActiveWorkspace = async () => {
-    if (!activeWorkspace?.id || !window.splitspace?.sync) {
+  const linkWorkspaceContextIntoTask = async (workspaceId?: string, taskId?: string) => {
+    if (!workspaceId || !taskId || !window.splitspace?.context?.linkWorkspaceToTask) {
+      return;
+    }
+    await window.splitspace.context.linkWorkspaceToTask({ workspaceId, taskId });
+  };
+
+  const pullAndLinkTaskContext = async (workspaceId?: string, taskId?: string) => {
+    if (!workspaceId || !taskId) {
       return;
     }
 
-    setIsSyncing(true);
     try {
-      const pushed = await window.splitspace.sync.pushPending(activeWorkspace.id);
-      const pulled = await window.splitspace.sync.pullUpdates(activeWorkspace.id);
+      if (window.splitspace?.sync?.pullUpdates) {
+        const pulled = await window.splitspace.sync.pullUpdates(workspaceId);
+        if (pulled.error) {
+          console.warn(`Workspace Context pull incomplete: ${pulled.error}`);
+        }
+      }
+    } catch (error) {
+      console.warn('Workspace Context pull failed before sending message.', error);
+    }
+    await linkWorkspaceContextIntoTask(workspaceId, taskId);
+    await refreshContextItems();
+  };
+
+  const syncActiveWorkspace = () => {
+    void runWorkspaceSync({ silent: false, reason: 'manual' });
+  };
+
+  async function runWorkspaceSync(options: { silent?: boolean; workspaceId?: string; reason?: string } = {}) {
+    if (!window.splitspace?.sync) {
+      return;
+    }
+    if (syncInFlightRef.current) {
+      return;
+    }
+
+    const silent = options.silent ?? false;
+    const targetWorkspace = options.workspaceId ? snapshot.workspaces.find((workspace) => workspace.id === options.workspaceId) : activeWorkspace;
+    syncInFlightRef.current = true;
+    if (!silent) {
+      setIsSyncing(true);
+    }
+    try {
+      if (!targetWorkspace?.id) {
+        const bootstrapped = await window.splitspace.sync.bootstrapTeamWorkspaces();
+        const snapshotValue = await window.splitspace.workspaces.getSnapshot();
+        setSnapshot(snapshotValue);
+        await linkWorkspaceContextIntoTask(activeSession?.workspaceId, activeSession?.taskId);
+        await refreshContextItems();
+        await refreshSyncStatus(snapshotValue.activeWorkspaceId || snapshotValue.workspaces[0]?.id);
+        if (bootstrapped.error) {
+          reportSyncMessage(`同步未完全完成：${bootstrapped.error}`, silent);
+        }
+        return;
+      }
+      const pushed = await window.splitspace.sync.pushPending(targetWorkspace.id);
+      const pulled = await window.splitspace.sync.pullUpdates(targetWorkspace.id);
+      await linkWorkspaceContextIntoTask(activeSession?.workspaceId === targetWorkspace.id ? targetWorkspace.id : undefined, activeSession?.taskId);
       await refreshContextItems();
-      await refreshSyncStatus(activeWorkspace.id);
+      await refreshSyncStatus(targetWorkspace.id);
       const error = pushed.error ?? pulled.error;
       if (error) {
-        window.alert(`同步未完全完成：${error}`);
+        reportSyncMessage(`同步未完全完成：${error}`, silent);
+      } else if (pushed.warning ?? pulled.warning) {
+        reportSyncMessage(`上下文已同步，但文件材料同步未完成：${pushed.warning ?? pulled.warning}`, silent);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知同步错误';
-      await refreshSyncStatus(activeWorkspace.id);
-      window.alert(`同步失败：${message}`);
+      if (targetWorkspace?.id) {
+        await refreshSyncStatus(targetWorkspace.id);
+      }
+      reportSyncMessage(`同步失败：${message}`, silent);
     } finally {
-      setIsSyncing(false);
+      syncInFlightRef.current = false;
+      if (!silent) {
+        setIsSyncing(false);
+      }
     }
-  };
+  }
+
+  useEffect(() => {
+    if (!activeWorkspace?.id || !window.splitspace?.sync) {
+      return undefined;
+    }
+
+    void runWorkspaceSync({ silent: true, workspaceId: activeWorkspace.id, reason: 'auto-start' });
+    const intervalId = window.setInterval(() => {
+      void runWorkspaceSync({ silent: true, workspaceId: activeWorkspace.id, reason: 'auto-interval' });
+    }, workspaceSyncIntervalMs);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [activeWorkspace?.id, workspaceSyncIntervalMs]);
+
+  useEffect(() => {
+    const handleFocus = () => {
+      if (activeWorkspace?.id) {
+        void runWorkspaceSync({ silent: true, workspaceId: activeWorkspace.id, reason: 'window-focus' });
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [activeWorkspace?.id]);
+
+  useEffect(() => {
+    const syncApi = window.splitspace?.sync;
+    if (!activeWorkspace?.id || !syncApi?.waitForInboxUpdates) {
+      return undefined;
+    }
+
+    let canceled = false;
+    const waitLoop = async () => {
+      while (!canceled) {
+        try {
+          const result = await syncApi.waitForInboxUpdates(activeWorkspace.id, inboxSyncIntervalMs);
+          if (canceled) {
+            break;
+          }
+          if ((result.pulled ?? 0) > 0) {
+            await refreshContextItems();
+            await refreshSyncStatus(activeWorkspace.id);
+          }
+        } catch (error) {
+          if (!canceled) {
+            console.warn('Inbox push wait failed.', error);
+            await delayInRenderer(Math.min(inboxSyncIntervalMs, defaultSyncIntervalMs));
+          }
+        }
+      }
+    };
+
+    void waitLoop();
+    return () => {
+      canceled = true;
+    };
+  }, [activeWorkspace?.id, inboxSyncIntervalMs]);
 
   const addActiveDocumentToContext = async (document: { title: string; path: string; markdown: string; kind?: string }) => {
     if (!activeSession || !activeWorkspace || !activeSession.taskId || !window.splitspace?.context) {
@@ -1081,11 +1250,12 @@ export function App() {
     const runtimeProfileId = activeSession.engineProfileId ?? sessionWorkspace?.settings?.defaultRuntimeProfileId ?? snapshot.engineProfiles[0]?.id ?? 'engine-codex';
 
     if (activeSession.kind === 'inbox') {
+      const targetInboxItem = selectInboxConversationItem(visibleInboxItems);
       const agentMessage: UiMessage = {
         id: `inbox-agent-${Date.now()}`,
         role: 'assistant',
-        status: 'complete',
-        content: createInboxAgentReply(prompt, visibleInboxItems)
+        status: targetInboxItem ? 'streaming' : 'complete',
+        content: targetInboxItem ? '正在请求 Server Agent…' : '当前 Workspace 暂无可对话的 Inbox Item。请先在 Admin 页面生成 Context Pack、风险提醒或 QA 推送，然后同步到桌面端。'
       };
 
       setDraft('');
@@ -1100,6 +1270,69 @@ export function App() {
             : session
         )
       );
+
+      if (!targetInboxItem) {
+        return;
+      }
+
+      if (!window.splitspace?.inbox?.reply) {
+        setSessions((current) =>
+          current.map((session) =>
+            session.id === activeSession.id
+              ? {
+                  ...session,
+                  status: 'error',
+                  messages: session.messages.map((item) =>
+                    item.id === agentMessage.id
+                      ? { ...item, role: 'error', status: 'error', content: 'Server Agent 回复接口不可用。' }
+                      : item
+                  )
+                }
+              : session
+          )
+        );
+        return;
+      }
+
+      try {
+        const result = await window.splitspace.inbox.reply({
+          workspaceId: targetInboxItem.workspaceId,
+          inboxItemId: targetInboxItem.id,
+          body: prompt
+        });
+        if (result.item) {
+          setInboxItems((current) => [result.item!, ...current.filter((item) => item.id !== result.item?.id)]);
+        }
+        const replyContent = result.agentReply?.body ?? result.answer ?? 'Server Agent 暂时没有返回内容。';
+        setSessions((current) =>
+          current.map((session) =>
+            session.id === activeSession.id
+              ? {
+                  ...session,
+                  updatedAt: '刚刚',
+                  messages: session.messages.map((message) => (message.id === agentMessage.id ? { ...message, status: 'complete', content: replyContent } : message))
+                }
+              : session
+          )
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '未知错误';
+        setSessions((current) =>
+          current.map((session) =>
+            session.id === activeSession.id
+              ? {
+                  ...session,
+                  status: 'error',
+                  messages: session.messages.map((item) =>
+                    item.id === agentMessage.id
+                      ? { ...item, role: 'error', status: 'error', content: `Server Agent 调用失败：${message}` }
+                      : item
+                  )
+                }
+              : session
+          )
+        );
+      }
       return;
     }
 
@@ -1122,6 +1355,7 @@ export function App() {
     }
 
     taskId = taskId ?? `task-local-${Date.now()}`;
+    await pullAndLinkTaskContext(activeSession.workspaceId, taskId);
 
     setDraft('');
     setSessions((current) =>
@@ -1255,6 +1489,7 @@ export function App() {
         isRunning={Boolean(activeSessionRunId)}
         onCreateDecision={createDecisionContextItem}
         onRemoveContextItem={removeContextItem}
+        onMarkInboxItemRead={markInboxItemAsRead}
         onDraftChange={setDraft}
         onSubmit={sendMessage}
       />
@@ -1640,7 +1875,8 @@ function getInboxTypeLabel(item: InboxItem) {
     risk: '风险',
     pending_decision: '待决',
     mention: '提及',
-    task_update: '任务'
+    task_update: '任务',
+    qa: '问答'
   };
 
   return labels[item.type];
@@ -1672,16 +1908,17 @@ function createInboxPushMessages(items: InboxItem[]): UiMessage[] {
       id: `inbox-push-${item.id}`,
       role: 'assistant' as const,
       status: 'complete' as const,
-      content: `**${getInboxTypeLabel(item)}｜${item.title}**\n\n${item.summary}`
+      inboxItemId: item.id,
+      content: `**${getInboxTypeLabel(item)}｜${item.title}**\n\n${item.summary}\n\n> priority: ${item.priority} · status: ${item.status}`
     }))
   ];
 }
 
-function createInboxSession(items: InboxItem[]): UiSession {
+function createInboxSession(items: InboxItem[], workspace?: Workspace): UiSession {
   return {
     id: inboxSessionId,
-    workspaceId: items[0]?.workspaceId ?? 'workspace-splitspace',
-    projectLabel: 'Splitspace',
+    workspaceId: workspace?.id ?? items[0]?.workspaceId ?? 'workspace-splitspace',
+    projectLabel: workspace?.name ?? 'Splitspace',
     kind: 'inbox',
     engineProfileId: 'server-pi-agent',
     title: '收件箱 · Pi Agent',
@@ -1689,6 +1926,36 @@ function createInboxSession(items: InboxItem[]): UiSession {
     status: 'idle',
     messages: createInboxPushMessages(items)
   };
+}
+
+function mergeInboxSessionMessages(session: UiSession, items: InboxItem[], workspace?: Workspace): UiSession {
+  const generatedMessages = createInboxPushMessages(items);
+  const userConversationMessages = session.messages.filter((message) => !isInboxGeneratedMessage(message));
+  return {
+    ...session,
+    workspaceId: workspace?.id ?? session.workspaceId,
+    projectLabel: workspace?.name ?? session.projectLabel,
+    updatedAt: items[0]?.updatedAt ?? items[0]?.createdAt ?? session.updatedAt,
+    messages: [...generatedMessages, ...userConversationMessages]
+  };
+}
+
+function isInboxGeneratedMessage(message: UiMessage) {
+  return message.id === 'inbox-intro' || message.id === 'inbox-empty' || message.id.startsWith('inbox-push-');
+}
+
+function areMessagesEqual(left: UiMessage[], right: UiMessage[]) {
+  if (left.length !== right.length) return false;
+  return left.every((message, index) => {
+    const other = right[index];
+    return other && message.id === other.id && message.content === other.content && message.status === other.status && message.role === other.role;
+  });
+}
+
+function selectInboxConversationItem(items: InboxItem[]) {
+  const openItems = items.filter((item) => item.status !== 'dismissed' && item.status !== 'resolved');
+  const candidates = openItems.length > 0 ? openItems : items;
+  return [...candidates].sort((left, right) => (right.updatedAt ?? right.createdAt).localeCompare(left.updatedAt ?? left.createdAt))[0] ?? null;
 }
 
 function createInboxAgentReply(prompt: string, items: InboxItem[]) {
@@ -2154,6 +2421,7 @@ function WorkspacePanel({
   isRunning,
   onCreateDecision,
   onRemoveContextItem,
+  onMarkInboxItemRead,
   onDraftChange,
   onSubmit
 }: {
@@ -2165,6 +2433,7 @@ function WorkspacePanel({
   isRunning: boolean;
   onCreateDecision: () => void;
   onRemoveContextItem: (item: ContextItem, scope?: 'task' | 'all') => void;
+  onMarkInboxItemRead: (inboxItemId: string) => void;
   onDraftChange: (draft: string) => void;
   onSubmit: (event: FormEvent) => void;
 }) {
@@ -2219,7 +2488,7 @@ function WorkspacePanel({
   return (
       <section className="workspace-panel">
         <div className="workspace-inner">
-          <ConversationTimeline messages={messages} />
+          <ConversationTimeline messages={messages} onMarkInboxItemRead={onMarkInboxItemRead} />
           <ComposerModule
             draft={draft}
             isRunning={isRunning}
@@ -2442,7 +2711,7 @@ function NewTaskSuggestions({ onSelectPrompt }: { onSelectPrompt: (prompt: strin
   );
 }
 
-function ConversationTimeline({ messages }: { messages: UiMessage[] }) {
+function ConversationTimeline({ messages, onMarkInboxItemRead }: { messages: UiMessage[]; onMarkInboxItemRead?: (inboxItemId: string) => void }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -2452,17 +2721,40 @@ function ConversationTimeline({ messages }: { messages: UiMessage[] }) {
   return (
     <section className={`conversation-timeline agent-session-stream ${messages.length === 0 ? 'empty' : ''}`} aria-label="Conversation timeline">
       {messages.map((message) => (
-        <SessionStreamRow key={message.id} message={message} />
+        <SessionStreamRow key={message.id} message={message} onMarkInboxItemRead={onMarkInboxItemRead} />
       ))}
       <div ref={bottomRef} />
     </section>
   );
 }
 
-function SessionStreamRow({ message }: { message: UiMessage }) {
+function SessionStreamRow({ message, onMarkInboxItemRead }: { message: UiMessage; onMarkInboxItemRead?: (inboxItemId: string) => void }) {
+  const rowRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!message.inboxItemId || !onMarkInboxItemRead || !rowRef.current) {
+      return undefined;
+    }
+
+    let hasMarked = false;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!hasMarked && entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+          hasMarked = true;
+          onMarkInboxItemRead(message.inboxItemId!);
+          observer.disconnect();
+        }
+      },
+      { threshold: [0.6] }
+    );
+
+    observer.observe(rowRef.current);
+    return () => observer.disconnect();
+  }, [message.inboxItemId, onMarkInboxItemRead]);
+
   if (message.role === 'user') {
     return (
-      <article className="session-row user-session-row">
+      <article ref={rowRef} className="session-row user-session-row">
         <div className="user-message-card">
           <MessageSquare size={14} />
           <span>{message.content}</span>
@@ -2475,7 +2767,7 @@ function SessionStreamRow({ message }: { message: UiMessage }) {
   const blocks = message.blocks?.length ? message.blocks : message.content ? [{ id: `${message.id}-text`, type: 'text' as const, content: message.content }] : [];
 
   return (
-    <article className={`session-row agent-turn-row ${isError ? 'error' : ''}`}>
+    <article ref={rowRef} className={`session-row agent-turn-row ${isError ? 'error' : ''}`}>
       <div className="agent-turn-rail">
         <span className="agent-dot" />
         <span className="agent-rail-line" />
@@ -2908,4 +3200,20 @@ function InsightCard({ icon: Icon, label, value }: { icon: typeof ScanSearch; la
       <strong>{value}</strong>
     </div>
   );
+}
+
+function normalizeSyncIntervalMs(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1000 ? value : defaultSyncIntervalMs;
+}
+
+function delayInRenderer(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function reportSyncMessage(message: string, silent: boolean) {
+  if (silent) {
+    console.warn(message);
+    return;
+  }
+  window.alert(message);
 }

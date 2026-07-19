@@ -20,6 +20,7 @@ import type {
   OpenMarkdownDocumentResult,
   PersistedSessionState,
   ReadMarkdownDocumentRequest,
+  ReplyToInboxItemRequest,
   TerminalCloseRequest,
   TerminalOpenRequest,
   TerminalResizeRequest,
@@ -51,6 +52,10 @@ const appIconPath = isDev ? path.join(dirname, '../../public/splitspace-logo.png
 let terminalService: TerminalService | undefined;
 
 app.setName('Splitspace');
+
+if (process.env.SPLITSPACE_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.SPLITSPACE_USER_DATA_DIR));
+}
 
 function createContextSummary(value: string) {
   const compactValue = value.replace(/\s+/g, ' ').trim();
@@ -141,8 +146,8 @@ function registerIpcHandlers() {
   const markdownDocumentService = new MarkdownDocumentService();
   const claudeRuntimeService = new ClaudeRuntimeService();
   const contextService = new ContextService(snapshot.contextItems, app.getPath('userData'), snapshot.taskContextLinks);
-  const inboxService = new InboxService(snapshot.inboxItems);
-  const syncService = new SyncService(contextService, workspaceService);
+  const inboxService = new InboxService(snapshot.inboxItems, app.getPath('userData'));
+  const syncService = new SyncService(contextService, workspaceService, inboxService);
   const taskService = new TaskService(snapshot.tasks, app.getPath('userData'));
   const taskRunService = new TaskRunService(snapshot.taskRuns, app.getPath('userData'));
   terminalService = new TerminalService(workspaceService);
@@ -158,6 +163,7 @@ function registerIpcHandlers() {
     contextItems: contextService.listItems(),
     taskContextLinks: contextService.listTaskLinks({ workspaceId: '', taskId: '' }, true),
     localContextLinks: contextService.listLocalLinks(),
+    inboxItems: inboxService.listItems(),
     tasks: taskService.list(),
     taskRuns: taskRunService.list()
   });
@@ -224,6 +230,25 @@ function registerIpcHandlers() {
     return item;
   };
 
+  const linkWorkspaceContextToTask = (task: Task, excludedContextItemId?: string) => {
+    const workspaceContextItems = contextService.listItems({ workspaceId: task.workspaceId });
+    const links: ReturnType<typeof contextService.createTaskLink>[] = [];
+    for (const item of workspaceContextItems) {
+      if (item.id === excludedContextItemId || item.contributionState === 'archived') {
+        continue;
+      }
+      const link = contextService.createTaskLink({
+        workspaceId: task.workspaceId,
+        taskId: task.id,
+        contextItemId: item.id,
+        relation: 'reference',
+        createdBy: task.createdBy
+      });
+      links.push(link);
+    }
+    return links;
+  };
+
   const createAgentOutputContextItem = (task: Task, taskRun: TaskRun, fallbackSummary: string) => {
     if (taskRun.outputContextItemId) {
       return null;
@@ -275,7 +300,8 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:tasks:get', (_, id: string) => taskService.get(id));
   ipcMain.handle('splitspace:tasks:create', (_, request: CreateTaskRequest) => {
     const task = taskService.create(request);
-    createTaskContextItem(task);
+    const taskContextItem = createTaskContextItem(task);
+    linkWorkspaceContextToTask(task, taskContextItem?.id);
     return task;
   });
   ipcMain.handle('splitspace:tasks:update', (_, request: UpdateTaskRequest) => taskService.update(request));
@@ -333,6 +359,13 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:context:createItem', (_, request: CreateContextItemRequest) => contextService.createItem(request));
   ipcMain.handle('splitspace:context:listTaskLinks', (_, request: { workspaceId: string; taskId: string }) => contextService.listTaskLinks(request));
   ipcMain.handle('splitspace:context:createTaskLink', (_, request: CreateTaskContextLinkRequest) => contextService.createTaskLink(request));
+  ipcMain.handle('splitspace:context:linkWorkspaceToTask', (_, request: { workspaceId: string; taskId: string }) => {
+    const task = taskService.get(request.taskId);
+    if (!task || task.workspaceId !== request.workspaceId) {
+      throw new Error('Task must belong to the selected workspace before linking Workspace Context.');
+    }
+    return linkWorkspaceContextToTask(task);
+  });
   ipcMain.handle('splitspace:context:deleteTaskLink', (_, request: DeleteTaskContextLinkRequest) => contextService.deleteTaskLink(request));
   ipcMain.handle('splitspace:context:listLocalLinks', (_, workspaceId?: string) => contextService.listLocalLinks(workspaceId));
   ipcMain.handle('splitspace:context:addDocumentToTask', (_, request: AddDocumentToTaskContextRequest) =>
@@ -345,11 +378,14 @@ function registerIpcHandlers() {
   ipcMain.handle('splitspace:context:deleteByTaskId', (_, taskId: string) => contextService.deleteByTaskId(taskId));
 
   ipcMain.handle('splitspace:inbox:listItems', (_, request?: ListInboxItemsRequest) => inboxService.listItems(request));
-  ipcMain.handle('splitspace:inbox:updateStatus', (_, request: UpdateInboxItemStatusRequest) => inboxService.updateStatus(request));
+  ipcMain.handle('splitspace:inbox:updateStatus', (_, request: UpdateInboxItemStatusRequest) => syncService.updateInboxItemStatus(request));
+  ipcMain.handle('splitspace:inbox:reply', (_, request: ReplyToInboxItemRequest) => syncService.replyToInboxItem(request));
 
   ipcMain.handle('splitspace:sync:getStatus', (_, workspaceId?: string) => syncService.getStatus(workspaceId));
   ipcMain.handle('splitspace:sync:pushPending', (_, workspaceId?: string) => syncService.pushPending(workspaceId));
   ipcMain.handle('splitspace:sync:pullUpdates', (_, workspaceId?: string) => syncService.pullUpdates(workspaceId));
+  ipcMain.handle('splitspace:sync:waitForInboxUpdates', (_, workspaceId: string, timeoutMs?: number) => syncService.waitForInboxUpdates(workspaceId, timeoutMs));
+  ipcMain.handle('splitspace:sync:bootstrapTeamWorkspaces', () => syncService.bootstrapTeamWorkspaces());
 
   const sendClaudeMessage = (event: Electron.IpcMainInvokeEvent, request: ClaudeSendRequest) => {
     const runId = request.runId || randomUUID();

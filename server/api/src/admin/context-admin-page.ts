@@ -43,7 +43,7 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
       .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
       .stack { display: grid; gap: 12px; }
       label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
-      input, select, button {
+      input, select, button, textarea {
         border: 1px solid var(--line);
         border-radius: 12px;
         background: var(--panel-2);
@@ -51,12 +51,13 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
         padding: 10px 12px;
         font: inherit;
       }
-      input, select { width: 100%; }
+      input, select, textarea { width: 100%; }
+      textarea { min-height: 72px; resize: vertical; }
       button { cursor: pointer; font-weight: 650; }
       button.primary { background: linear-gradient(135deg, #248cff, #69d2ff); border: 0; color: #06111f; }
       button.ghost { background: transparent; }
       button:disabled { opacity: 0.5; cursor: not-allowed; }
-      .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 12px; }
+      .metric-grid { display: grid; grid-template-columns: repeat(5, minmax(120px, 1fr)); gap: 12px; }
       .metric { background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
       .metric b { display: block; font-size: 24px; line-height: 1.1; }
       .metric span { color: var(--muted); font-size: 12px; }
@@ -66,6 +67,9 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
       .workspace-card strong { display: block; }
       .workspace-card small, .meta { color: var(--muted); }
       .toolbar { display: grid; grid-template-columns: 1fr 160px 120px; gap: 10px; margin-bottom: 12px; }
+      .agent-panel { border: 1px solid rgba(124,219,255,0.28); background: rgba(124,219,255,0.07); border-radius: 16px; padding: 14px; margin-bottom: 14px; display: grid; gap: 12px; }
+      .agent-actions { display: grid; grid-template-columns: 160px repeat(3, minmax(120px, auto)); gap: 10px; align-items: end; }
+      .agent-qa { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
       .cards { display: grid; gap: 10px; }
       .item { border: 1px solid var(--line); border-radius: 16px; background: var(--panel-2); padding: 14px; }
       .item-head { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
@@ -75,6 +79,9 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
       .badge.type { color: var(--accent); border-color: rgba(124,219,255,0.5); }
       .badge.deleted { color: var(--bad); border-color: rgba(255,122,144,0.5); }
       .badge.link { color: var(--good); border-color: rgba(121,226,167,0.45); }
+      .badge.artifact { color: var(--warn); border-color: rgba(255,209,102,0.5); }
+      .artifact-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+      .artifact-actions a, .artifact-actions button { color: var(--accent); text-decoration: none; border: 1px solid rgba(124,219,255,0.45); border-radius: 999px; padding: 4px 9px; font-size: 12px; background: transparent; }
       .task-summary { border-color: rgba(124,219,255,0.35); background: rgba(124,219,255,0.08); }
       .task-table { display: grid; gap: 8px; margin-top: 12px; }
       .task-table div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: rgba(11,13,18,0.45); }
@@ -111,6 +118,7 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
         <div class="metric"><b id="workspaceCount">0</b><span>Workspaces</span></div>
         <div class="metric"><b id="contextCount">0</b><span>Context items</span></div>
         <div class="metric"><b id="linkCount">0</b><span>Task links</span></div>
+        <div class="metric"><b id="artifactCount">0</b><span>Artifacts</span></div>
         <div class="metric"><b id="latestVersion">0</b><span>Latest version</span></div>
       </section>
 
@@ -141,13 +149,41 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
             </select>
             <button id="reloadWorkspaceBtn">重新加载</button>
           </div>
+          <div class="agent-panel">
+            <div class="item-head">
+              <div>
+                <div class="item-title">Server System Agent</div>
+                <div class="meta">触发 Phase 5：WorkspaceContextPack、风险 / 待决事项、Workspace QA。</div>
+              </div>
+              <div class="badges"><span class="badge type">Pi Agent</span></div>
+            </div>
+            <div class="agent-actions">
+              <label>Pack 类型
+                <select id="packType">
+                  <option value="summary">summary</option>
+                  <option value="detail">detail</option>
+                  <option value="evidence">evidence</option>
+                </select>
+              </label>
+              <button class="primary" id="createPackBtn">生成 Context Pack</button>
+              <button id="detectRisksBtn">检测风险 / 待决</button>
+              <button class="ghost" id="reloadAgentBtn">刷新结果</button>
+            </div>
+            <div class="agent-qa">
+              <label>Workspace QA
+                <textarea id="agentQuestion" placeholder="例如：这个 workspace 当前有哪些关键上下文和风险？"></textarea>
+              </label>
+              <button class="primary" id="askAgentBtn">提问</button>
+            </div>
+            <div class="meta" id="agentStatus">选择 workspace 后可操作。</div>
+          </div>
           <div id="status" class="meta">请选择一个 workspace。</div>
           <div id="contextList" class="cards" style="margin-top:12px"></div>
         </section>
       </section>
     </main>
     <script>
-      const state = { token: localStorage.getItem('splitspace.admin.token') || '', user: null, workspaces: [], selectedWorkspaceId: '', contextItems: [], taskLinks: [], latestVersion: 0 };
+      const state = { token: localStorage.getItem('splitspace.admin.token') || '', user: null, workspaces: [], selectedWorkspaceId: '', contextItems: [], taskLinks: [], artifacts: [], systemRuns: [], inboxItems: [], latestVersion: 0 };
       const $ = (id) => document.getElementById(id);
       $('token').value = state.token;
       $('email').value = localStorage.getItem('splitspace.admin.email') || 'local-user@splitspace.dev';
@@ -209,9 +245,15 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
       async function loadWorkspaceData() {
         if (!state.selectedWorkspaceId) return;
         const syncResult = await api('/sync/pull?workspaceId=' + encodeURIComponent(state.selectedWorkspaceId) + '&afterVersion=0&limit=500');
+        const artifactResult = await api('/workspaces/' + encodeURIComponent(state.selectedWorkspaceId) + '/artifacts');
+        const runsResult = await api('/workspaces/' + encodeURIComponent(state.selectedWorkspaceId) + '/system-agent/runs');
+        const inboxResult = await api('/workspaces/' + encodeURIComponent(state.selectedWorkspaceId) + '/inbox?limit=100');
         const changes = syncResult.changes || [];
         state.contextItems = changes.filter((change) => change.entityType === 'context_item').map((change) => change.entity);
         state.taskLinks = changes.filter((change) => change.entityType === 'task_context_link').map((change) => change.entity);
+        state.artifacts = artifactResult.artifacts || changes.filter((change) => change.entityType === 'artifact_metadata').map((change) => change.entity);
+        state.systemRuns = runsResult.runs || [];
+        state.inboxItems = inboxResult.items || [];
         state.latestVersion = syncResult.latestVersion || 0;
         renderMetrics();
         renderContextList();
@@ -238,6 +280,7 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
       function renderMetrics() {
         $('contextCount').textContent = state.contextItems.length;
         $('linkCount').textContent = state.taskLinks.length;
+        $('artifactCount').textContent = state.artifacts.length;
         $('latestVersion').textContent = state.latestVersion;
       }
 
@@ -253,13 +296,19 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
           return formatJson(item).toLowerCase().includes(search);
         });
         const links = state.taskLinks.filter((link) => !search || formatJson(link).toLowerCase().includes(search));
-        if (!items.length && !links.length) {
-          $('contextList').innerHTML = '<div class="empty">没有匹配的 ContextItem 或 TaskContextLink。</div>';
+        const artifacts = state.artifacts.filter((artifact) => !search || formatJson(artifact).toLowerCase().includes(search));
+        const runs = state.systemRuns.filter((run) => !search || formatJson(run).toLowerCase().includes(search));
+        const inboxItems = state.inboxItems.filter((item) => !search || formatJson(item).toLowerCase().includes(search));
+        if (!items.length && !links.length && !artifacts.length && !runs.length && !inboxItems.length) {
+          $('contextList').innerHTML = '<div class="empty">没有匹配的 ContextItem、TaskContextLink、Artifact、SystemAgentRun 或 InboxItem。</div>';
           return;
         }
         renderTaskSummary(items, links);
         items.forEach((item) => $('contextList').appendChild(renderItemCard(item, links)));
         links.forEach((link) => $('contextList').appendChild(renderLinkCard(link)));
+        artifacts.forEach((artifact) => $('contextList').appendChild(renderArtifactCard(artifact)));
+        runs.forEach((run) => $('contextList').appendChild(renderRunCard(run)));
+        inboxItems.forEach((item) => $('contextList').appendChild(renderInboxCard(item)));
       }
 
       function renderTaskSummary(items, links) {
@@ -282,10 +331,12 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
         const card = document.createElement('article');
         card.className = 'item';
         const linked = links.filter((link) => link.contextItemId === item.id);
+        const artifacts = state.artifacts.filter((artifact) => artifact.contextItemId === item.id);
         const taskId = item.sourceTaskId || item.taskId || '-';
         card.innerHTML = '<div class="item-head"><div><div class="item-title">' + escapeHtml(item.summary) + '</div><div class="meta">' + escapeHtml(item.id) + '</div></div><div class="badges"><span class="badge type">' + escapeHtml(item.type) + '</span><span class="badge">v' + item.serverVersion + '</span>' + (item.deletedAt ? '<span class="badge deleted">deleted</span>' : '') + '</div></div>'
           + '<div class="meta">source: ' + escapeHtml(item.source || '-') + ' · contributionState: ' + escapeHtml(item.contributionState || '-') + ' · sourceTaskId: ' + escapeHtml(taskId) + ' · sourceId: ' + escapeHtml(item.sourceId || '-') + '</div>'
-          + '<div class="meta">createdBy: ' + escapeHtml(item.createdBy) + ' · updated: ' + escapeHtml(item.updatedAt) + ' · links: ' + linked.length + '</div>'
+          + '<div class="meta">createdBy: ' + escapeHtml(item.createdBy) + ' · updated: ' + escapeHtml(item.updatedAt) + ' · links: ' + linked.length + ' · artifacts: ' + artifacts.length + '</div>'
+          + (artifacts.length ? '<div class="artifact-actions">' + artifacts.map((artifact) => '<button type="button" data-artifact-id="' + escapeHtml(artifact.id) + '">' + escapeHtml(artifact.artifactType) + ' · ' + escapeHtml(formatBytes(artifact.byteSize)) + '</button>').join('') + '</div>' : '')
           + '<pre>' + escapeHtml(formatJson(item.payload)) + '</pre>';
         return card;
       }
@@ -298,9 +349,122 @@ export const renderContextAdminPage = () => String.raw`<!doctype html>
         return card;
       }
 
+      function renderArtifactCard(artifact) {
+        const card = document.createElement('article');
+        card.className = 'item';
+        const item = state.contextItems.find((candidate) => candidate.id === artifact.contextItemId);
+        card.innerHTML = '<div class="item-head"><div><div class="item-title">Shared Artifact</div><div class="meta">' + escapeHtml(artifact.id) + '</div></div><div class="badges"><span class="badge artifact">' + escapeHtml(artifact.artifactType) + '</span><span class="badge">' + escapeHtml(artifact.status) + '</span><span class="badge">v' + artifact.serverVersion + '</span></div></div>'
+          + '<div class="meta">contextItemId: ' + escapeHtml(artifact.contextItemId) + (item ? ' · ' + escapeHtml(item.summary) : '') + '</div>'
+          + '<div class="meta">storageKey: ' + escapeHtml(artifact.storageKey) + ' · mime: ' + escapeHtml(artifact.mimeType) + ' · size: ' + escapeHtml(formatBytes(artifact.byteSize)) + '</div>'
+          + '<div class="meta">hash: ' + escapeHtml(artifact.contentHash) + '</div>'
+          + '<div class="meta">uploadedBy: ' + escapeHtml(artifact.uploadedBy) + ' · uploadedAt: ' + escapeHtml(artifact.uploadedAt) + '</div>'
+          + '<div class="artifact-actions"><button type="button" data-artifact-id="' + escapeHtml(artifact.id) + '">下载 / 查看内容</button></div>';
+        return card;
+      }
+
+      function renderRunCard(run) {
+        const card = document.createElement('article');
+        card.className = 'item';
+        const statusClass = run.status === 'success' ? 'link' : run.status === 'failed' ? 'deleted' : 'type';
+        card.innerHTML = '<div class="item-head"><div><div class="item-title">SystemAgentRun</div><div class="meta">' + escapeHtml(run.id) + '</div></div><div class="badges"><span class="badge type">' + escapeHtml(run.kind) + '</span><span class="badge ' + statusClass + '">' + escapeHtml(run.status) + '</span>' + (run.packType ? '<span class="badge">' + escapeHtml(run.packType) + '</span>' : '') + '</div></div>'
+          + '<div class="meta">inputContextItems: ' + escapeHtml((run.inputContextItemIds || []).length) + ' · inputArtifacts: ' + escapeHtml((run.inputArtifactIds || []).length) + ' · output: ' + escapeHtml(run.outputContextItemId || '-') + '</div>'
+          + '<div class="meta">createdBy: ' + escapeHtml(run.createdBy) + ' · createdAt: ' + escapeHtml(run.createdAt) + ' · completedAt: ' + escapeHtml(run.completedAt || '-') + '</div>'
+          + (run.error ? '<div class="error">' + escapeHtml(run.error) + '</div>' : '')
+          + '<pre>' + escapeHtml(formatJson(run.result || {})) + '</pre>';
+        return card;
+      }
+
+      function renderInboxCard(item) {
+        const card = document.createElement('article');
+        card.className = 'item';
+        card.innerHTML = '<div class="item-head"><div><div class="item-title">InboxItem · ' + escapeHtml(item.title) + '</div><div class="meta">' + escapeHtml(item.id) + '</div></div><div class="badges"><span class="badge type">' + escapeHtml(item.type) + '</span><span class="badge">' + escapeHtml(item.status) + '</span><span class="badge">' + escapeHtml(item.priority) + '</span></div></div>'
+          + '<div class="meta">recipient: ' + escapeHtml(item.recipientUserId) + ' · sourceContextItemId: ' + escapeHtml(item.sourceContextItemId || '-') + ' · sourceRun: ' + escapeHtml(item.sourceSystemAgentRunId || '-') + '</div>'
+          + '<div>' + escapeHtml(item.body) + '</div>'
+          + (item.replies && item.replies.length ? '<pre>' + escapeHtml(formatJson(item.replies)) + '</pre>' : '');
+        return card;
+      }
+
+      async function createContextPack() {
+        const workspaceId = requireWorkspaceId();
+        setAgentStatus('正在生成 WorkspaceContextPack ...');
+        const result = await api('/workspaces/' + encodeURIComponent(workspaceId) + '/system-agent/context-pack', {
+          method: 'POST',
+          body: JSON.stringify({ packType: $('packType').value })
+        });
+        setAgentStatus(result.run && result.run.status === 'success' ? 'Context Pack 已生成：' + result.contextItem.id : 'Context Pack 生成失败：' + (result.run ? result.run.error : 'unknown'));
+        await loadWorkspaceData();
+      }
+
+      async function detectRisks() {
+        const workspaceId = requireWorkspaceId();
+        setAgentStatus('正在检测风险和待决事项 ...');
+        const result = await api('/workspaces/' + encodeURIComponent(workspaceId) + '/system-agent/risks', { method: 'POST', body: JSON.stringify({}) });
+        setAgentStatus('检测完成：' + ((result.contextItems || []).length) + ' ContextItem · ' + ((result.inboxItems || []).length) + ' InboxItem');
+        await loadWorkspaceData();
+      }
+
+      async function askWorkspaceAgent() {
+        const workspaceId = requireWorkspaceId();
+        const question = $('agentQuestion').value.trim();
+        if (!question) throw new Error('请先输入 Workspace QA 问题。');
+        setAgentStatus('正在向 Server System Agent 提问 ...');
+        const result = await api('/workspaces/' + encodeURIComponent(workspaceId) + '/system-agent/qa', {
+          method: 'POST',
+          body: JSON.stringify({ question })
+        });
+        setAgentStatus(result.run && result.run.status === 'success' ? 'QA 完成：' + (result.answer || '') : 'QA 失败：' + (result.run ? result.run.error : 'unknown'));
+        await loadWorkspaceData();
+      }
+
+      function requireWorkspaceId() {
+        if (!state.selectedWorkspaceId) throw new Error('请先选择一个 workspace。');
+        return state.selectedWorkspaceId;
+      }
+
+      function setAgentStatus(message) {
+        $('agentStatus').innerHTML = escapeHtml(message);
+      }
+
+      function formatBytes(value) {
+        const bytes = Number(value) || 0;
+        if (bytes < 1024) return bytes + ' B';
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+        return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+      }
+
+
+      document.addEventListener('click', (event) => {
+        const button = event.target instanceof HTMLElement ? event.target.closest('[data-artifact-id]') : null;
+        if (!button) return;
+        const artifact = state.artifacts.find((candidate) => candidate.id === button.getAttribute('data-artifact-id'));
+        if (artifact) downloadArtifact(artifact).catch(setError);
+      });
+
+      async function downloadArtifact(artifact) {
+        const response = await fetch('/workspaces/' + encodeURIComponent(artifact.workspaceId) + '/artifacts/' + encodeURIComponent(artifact.id) + '/content', {
+          headers: state.token ? { authorization: 'Bearer ' + state.token } : {}
+        });
+        if (!response.ok) {
+          const json = await response.json().catch(() => ({}));
+          throw new Error(json.error ? json.error.message : response.statusText);
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = artifact.storageKey.split('/').pop() || artifact.id;
+        anchor.target = '_blank';
+        anchor.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+
       $('loginBtn').onclick = () => login().catch(setError);
       $('refreshBtn').onclick = () => hydrateFromToken().catch(setError);
       $('reloadWorkspaceBtn').onclick = () => loadWorkspaceData().catch(setError);
+      $('createPackBtn').onclick = () => createContextPack().catch((error) => { setAgentStatus(error.message || String(error)); setError(error); });
+      $('detectRisksBtn').onclick = () => detectRisks().catch((error) => { setAgentStatus(error.message || String(error)); setError(error); });
+      $('askAgentBtn').onclick = () => askWorkspaceAgent().catch((error) => { setAgentStatus(error.message || String(error)); setError(error); });
+      $('reloadAgentBtn').onclick = () => loadWorkspaceData().catch((error) => { setAgentStatus(error.message || String(error)); setError(error); });
       $('search').oninput = renderContextList;
       $('typeFilter').onchange = renderContextList;
       hydrateFromToken().catch(() => renderUser());

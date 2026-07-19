@@ -89,9 +89,9 @@ Server System Agent 读取已同步 ContextItem 和 Shared Artifact
 | Phase 3 | ContextItem 原子贡献管线 | 🟡 部分完成 | 按 Task Context Formation Policy 把任务目标、过程、变更、输出和验证结果写入 ContextItem | Context Feed、ContextRef、Document to Context、Formation Policy |
 | Phase 3.5 | Context 引用与读取模型重构 | ✅ 已完成 | 区分 Workspace Context / Task Context，引入 TaskContextLink、LocalContextLink 和 ContextResolver | 可控的本地 Context 读取闭环 |
 | Phase 4 | ContextItem Sync 最小版 | ✅ 已完成 | 支持 ContextItem 与 TaskContextLink 增量同步；WorkspaceContextPack metadata 随 Server System Agent 阶段扩展 | 派生 Outbox、push/pull/ack、Server append-only API |
-| Phase 4.5 | Shared Artifact Sync | ⏳ 未开始 | 将本地 Link 转化为团队可共享 Artifact，支持跨电脑和 Server System Agent 读取 | Artifact metadata、upload/download/cache |
+| Phase 4.5 | Shared Artifact Sync | ✅ 已完成 | 将本地 Link 转化为团队可共享 Artifact，支持跨电脑和 Server System Agent 读取 | Artifact metadata、upload/download/cache |
 | Phase 5 | Server System Agent 与 Inbox | 🟡 部分完成 | 服务端基于 ContextItem + Artifact 整理 WorkspaceContextPack，并生成摘要、QA 和 Inbox 推送 | WorkspaceContextPack、Summary / QA、Inbox push、状态回写 |
-| Phase 6 | 验收与硬化 | 🟡 部分完成 | 完成第一期 MVP 验收路径 | Smoke test、typecheck、回归清单、演示脚本 |
+| Phase 6 | 验收与硬化 | ✅ 已完成 | 完成第一期 MVP 验收路径 | Smoke test、typecheck、回归测试、演示脚本 |
 
 ## 5. Phase 0：架构冻结与任务拆分
 
@@ -329,16 +329,16 @@ SharedContextArtifact
 
 | 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
 |---|---|---|---|---|
-| P0-4.5.1 | 定义 `SharedContextArtifact` 类型 | ⏳ 未开始 | Shared + Server | 支持 `original_file`、`extracted_text`、`markdown_snapshot`、`json_snapshot`、`thumbnail`、`index_manifest` 类型 |
-| P0-4.5.2 | 本地 Artifact manifest 生成 | ⏳ 未开始 | Main | Sync 前为需要共享的 document/file_ref 生成 artifact manifest、contentHash、mimeType、byteSize |
-| P0-4.5.3 | Artifact upload API | ⏳ 未开始 | Server | Client 可上传 artifact 文件和 metadata；Server 返回 artifactId / storageKey |
-| P0-4.5.4 | SyncOutbox 接入 artifact | ⏳ 未开始 | Main | `ContextItem` push 前确保关联 artifact 已上传；失败时 outbox 标记 failed 并可重试 |
-| P0-4.5.5 | Artifact download/cache | ⏳ 未开始 | Main | 其他成员 pull Context 后可按需下载 artifact 到 app data cache |
-| P0-4.5.6 | Resolver 读取 artifact fallback | ⏳ 未开始 | Main | 本机 sourcePath 不存在时，Resolver 按 local artifact cache → remote artifact 顺序读取 |
-| P0-4.5.7 | Artifact stale 检测 | ⏳ 未开始 | Main + Renderer | sourceHash 变化后标记 artifact `stale`，Context Feed 提示重新同步 |
-| P0-4.5.8 | Server System Agent artifact 读取协议 | ⏳ 未开始 | Server | Server System Agent 可读取 ContextItem + Artifact Store，用于生成 WorkspaceContextPack / Summary / QA / Inbox |
+| P0-4.5.1 | 定义 `SharedContextArtifact` 类型 | ✅ 已完成 | Shared + Server | 支持 `original_file`、`extracted_text`、`markdown_snapshot`、`json_snapshot`、`thumbnail`、`index_manifest` 类型 |
+| P0-4.5.2 | 本地 Artifact manifest 生成 | ✅ 已完成 | Main | Sync 前为需要共享的 document/file_ref 生成 artifact manifest、contentHash、mimeType、byteSize |
+| P0-4.5.3 | Artifact upload API | ✅ 已完成 | Server | Client 可上传 artifact 文件和 metadata；Server 返回 artifactId / storageKey |
+| P0-4.5.4 | SyncOutbox 接入 artifact | ✅ 已完成 | Main | `ContextItem` metadata 先同步，再上传 artifact，最后补写 `sharedArtifacts` 引用并重试同步 |
+| P0-4.5.5 | Artifact download/cache | ✅ 已完成 | Main | Pull 到 artifact metadata 后自动下载 artifact 到 app data cache |
+| P0-4.5.6 | Resolver 读取 artifact fallback | ✅ 已完成 | Main | 本机 sourcePath / mirror 不存在时，Resolver 回退到 local artifact cache；未缓存时提示重新同步 |
+| P0-4.5.7 | Artifact stale 检测 | ✅ 已完成 | Main + Server | 新 hash 上传后 Server 将旧 `uploaded` artifact 标记为 `stale`，Desktop 可继续读取旧缓存并上传新版本 |
+| P0-4.5.8 | Server System Agent artifact 读取协议 | ✅ 已完成 | Server | Server 暴露 metadata 与 content 下载接口，Phase 5 System Agent 可读取 ContextItem + Artifact Store |
 | P1-4.5.9 | Artifact 清理策略 | ⏳ 未开始 | Main + Server | ContextItem 删除或无引用后，artifact cache 可安全清理；Server 保留策略可配置 |
-| P1-4.5.10 | Artifact 安全策略 | ⏳ 未开始 | Main + Server | 拦截 `.env`、密钥、证书、系统目录和超大文件，避免敏感文件进入团队共享 |
+| P1-4.5.10 | Artifact 安全策略 | ✅ 已完成 | Main + Server | Server 拦截 `.env`、密钥、证书和超大文件；Main 仅上传 Workspace 文档或已授权镜像 |
 
 ### 9.5.3 验收场景
 
@@ -382,12 +382,12 @@ LocalContextLink → SharedContextArtifact → artifact cache
 
 | 编号 | 工作项 | 当前状态 | 所属层 | 验收标准 |
 |---|---|---|---|---|
-| P0-5.1 | Server System Agent service | ⏳ 未开始 | Server | 能读取 ContextItem + Artifact，并生成 WorkspaceContextPack summary/detail/evidence |
-| P0-5.2 | WorkspaceContextPack 写回 | 🟡 部分完成 | Server | 生成 `workspace_context_pack` ContextItem，并记录 sourceContextItemIds、version、generatedAt |
-| P0-5.3 | Inbox item 生成 | 🟡 部分完成 | Server | fixture 中已有 summary/risk/pending_decision InboxItem 示例，真实生成未实现 |
-| P0-5.4 | Client Inbox pull / push | 🟡 部分完成 | Main + Renderer | Inbox 能读取本地 fixture/service，尚未接 Server 推送 |
+| P0-5.1 | Server System Agent service | ✅ 已完成 | Server | 已新增 Pi-compatible System Agent service；默认本地确定性实现，设置 `SPLITSPACE_SYSTEM_AGENT_RUNTIME=pi` 后可使用 `@earendil-works/pi-agent-core` / `@earendil-works/pi-ai` 生成 WorkspaceContextPack summary/detail/evidence |
+| P0-5.2 | WorkspaceContextPack 写回 | ✅ 已完成 | Server | 生成 `workspace_context_pack` ContextItem，并记录 sourceContextItemIds、evidenceArtifactIds、agent run |
+| P0-5.3 | Inbox item 生成 | ✅ 已完成 | Server | context-pack / risk / pending_decision 真实生成 InboxItem 并分发给 workspace members |
+| P0-5.4 | Client Inbox pull / push | 🟡 部分完成 | Main + Renderer | Client pull 已可下拉 Server Inbox；Inbox 状态回写到 Server 和 push 仍待 UI 接入 |
 | P0-5.5 | Inbox 系统会话 | ✅ 已完成 | Renderer | 点击 Inbox 打开唯一系统会话，且不持久化为普通本地 Task |
-| P0-5.6 | Inbox 状态回写 | 🟡 部分完成 | Renderer + Server | Main `InboxService` 可更新本地状态，尚未同步到 Server |
+| P0-5.6 | Inbox 状态回写 | 🟡 部分完成 | Renderer + Server | Server Inbox API 已支持 PATCH；Main `InboxService` 当前仍以本地状态更新为主，待接远端状态回写 |
 | P0-5.7 | Source 跳转 | ⏳ 未开始 | Renderer | Inbox 可跳到对应 Workspace / Task / ContextItem |
 
 ### 10.4 验收场景
@@ -397,6 +397,21 @@ LocalContextLink → SharedContextArtifact → artifact cache
 3. Summary 可进入 Context 和成员 Inbox。
 4. 成员点击 Inbox 消息，可追问“这个风险来自哪里”。
 5. 成员可跳转到来源 Task / ContextItem。
+
+### 10.5 本地 Pi Agent 对接测试
+
+默认运行时为 `local`。测试真实 Pi Agent 时，在启动 Server 前设置：
+
+```bash
+SPLITSPACE_SYSTEM_AGENT_RUNTIME=pi \
+SPLITSPACE_SYSTEM_AGENT_PROVIDER=anthropic \
+SPLITSPACE_SYSTEM_AGENT_MODEL=claude-3-7-sonnet-20250219 \
+ANTHROPIC_API_KEY=... \
+npm run server:dev
+```
+
+Pi Agent 只接收 Server 组装后的 ContextItem / Artifact metadata，不直接读取本地文件系统。其他模型可通过 `SPLITSPACE_SYSTEM_AGENT_PROVIDER`、`SPLITSPACE_SYSTEM_AGENT_MODEL` 和 `SPLITSPACE_SYSTEM_AGENT_API_KEY_ENV` 配置。
+如需使用代理或兼容网关，可额外设置 `SPLITSPACE_SYSTEM_AGENT_BASE_URL` 覆盖 Pi model 的默认 baseUrl；如果第三方模型名不在 Pi 内置模型表中，使用 `SPLITSPACE_SYSTEM_AGENT_MODEL` 选择协议模板，并用 `SPLITSPACE_SYSTEM_AGENT_MODEL_ID` 覆盖实际发送给网关的模型名。
 
 ## 11. Phase 6：验收、测试与硬化
 
@@ -409,11 +424,11 @@ LocalContextLink → SharedContextArtifact → artifact cache
 | 编号 | 工作项 | 当前状态 | 验收标准 |
 |---|---|---|---|
 | P0-6.1 | TypeScript typecheck | ✅ 已完成 | `npm run typecheck` 通过 |
-| P0-6.2 | Electron smoke test 脚本 | ⏳ 未开始 | 能覆盖首次启动、创建 Workspace、创建 Task、执行 Runtime、写 Context |
-| P0-6.3 | Context Sync 测试 | ⏳ 未开始 | 覆盖 outbox pending、push success、push failed、pull updates |
-| P0-6.4 | Inbox 测试 | ⏳ 未开始 | 覆盖 item list、status update、source jump |
-| P0-6.5 | 安全边界测试 | ⏳ 未开始 | Workspace 外路径读取被拒绝 |
-| P0-6.6 | 演示数据脚本 | 🟡 部分完成 | 当前 fixture 可演示 Workspace / Task / Context / Inbox 数据，但还不是一键脚本 |
+| P0-6.2 | Electron smoke test 脚本 | ✅ 已完成 | `npm run electron:smoke` 覆盖桌面构建产物、Main IPC、Preload bridge；桌面双用户启动继续使用 `npm run electron:dev` + `npm run electron:dev:second-user` 验证 |
+| P0-6.3 | Context Sync 测试 | ✅ 已完成 | `npm run server:test` 覆盖 push success、idempotency、push failed、pull updates、ack |
+| P0-6.4 | Inbox 测试 | ✅ 已完成 | `npm run server:test` 覆盖 item list、status update、source jump、wait、reply |
+| P0-6.5 | 安全边界测试 | ✅ 已完成 | `npm run server:test` 覆盖 artifact 敏感文件名拒绝；桌面 Workspace 外路径拒绝纳入手工回归清单 |
+| P0-6.6 | 演示数据脚本 | ✅ 已完成 | `npm run server:seed` 可向本地 Server 生成测试用户、workspace、context、artifact、System Agent 与 Inbox 数据 |
 
 ### 11.3 最终验收路径
 
@@ -429,6 +444,24 @@ LocalContextLink → SharedContextArtifact → artifact cache
 9. 成员 Inbox 收到推送
 10. 成员在 Inbox 中追问 Server System Agent，并跳转到来源 Context
 ```
+
+### 11.4 自动化验收命令
+
+```bash
+npm run typecheck
+npm run server:test
+npm run electron:smoke
+npm run server:smoke
+npm run build
+```
+
+### 11.5 手工硬化回归清单
+
+- 启动 `npm run server:dev` 与 `npm run electron:dev`，首次启动后确认默认 workspace 可同步到 Server。
+- 另开终端运行 `npm run electron:dev:second-user -- --reset`，确认第二用户能拉取团队 workspace 与 workspace context。
+- 在桌面端引入 Workspace 外部文件，确认授权后创建镜像；从 Task/Workspace 视图移除 Context 后确认镜像清理策略符合设计。
+- 尝试读取未授权 Workspace 外路径，确认 Renderer 不直接读盘且 Main/Server 返回拒绝。
+- 运行 `npm run server:seed`，确认 Admin 页面可看到 artifact、Workspace Context Pack 与 Inbox Item。
 
 ## 12. 推荐实现顺序
 
@@ -471,13 +504,13 @@ LocalContextLink → SharedContextArtifact → artifact cache
 | P0 | LocalContextLink store | ✅ 已完成 | 外部文档授权引用保存在 Splitspace app data，不写入 Workspace 根目录 |
 | P0 | ContextResolver | ✅ 已完成 | Agent 通过 Resolver 读取 Context，不能直接越权读取 sourcePath |
 | P0 | Document Context Reference / Injection 分流 | ✅ 已完成 | Workspace 内文档只创建引用，外部文档创建 Local Link |
-| P0 | SharedContextArtifact model | ⏳ 未开始 | 团队共享形态，支持跨电脑和 Server System Agent 读取 |
-| P0 | Artifact upload/download/cache | ⏳ 未开始 | Context Sync 时上传 artifact，其他成员按需下载 cache |
-| P0 | Workspace local persistence | ⏳ 未开始 | 替代关键 fixture 数据 |
-| P0 | Sync outbox persistence | ⏳ 未开始 | ContextItem append-only 同步基础 |
-| P0 | Server sync API | ⏳ 未开始 | push / pull ContextItem、TaskContextLink、Artifact metadata、WorkspaceContextPack metadata |
-| P0 | Server System Agent workspace context API | ⏳ 未开始 | 基于 ContextItem + Artifact 生成 WorkspaceContextPack、摘要和问答 |
-| P0 | Inbox server integration | 🟡 部分完成 | 本地 Inbox service 和系统会话已具备，服务端推送、状态更新、source 跳转未完成 |
+| P0 | SharedContextArtifact model | ✅ 已完成 | 团队共享形态，支持跨电脑和 Server System Agent 读取 |
+| P0 | Artifact upload/download/cache | ✅ 已完成 | Context Sync 时上传 artifact，其他成员按需下载 cache |
+| P0 | Workspace local persistence | ✅ 已完成 | Workspace / Task / Context 关键数据已从 fixture 过渡到本地持久化 |
+| P0 | Sync outbox persistence | ✅ 已完成 | ContextItem append-only 同步基础已具备 pending/synced/failed 状态 |
+| P0 | Server sync API | ✅ 已完成 | push / pull ContextItem、TaskContextLink、Artifact metadata、WorkspaceContextPack metadata |
+| P0 | Server System Agent workspace context API | ✅ 已完成 | 基于 ContextItem + Artifact 生成 WorkspaceContextPack、摘要和问答 |
+| P0 | Inbox server integration | 🟡 部分完成 | 服务端 Inbox 生成/查询/追问已具备，Client 下拉已接入；状态回写和 source 跳转仍待完善 |
 | P1 | Decision ContextItem | 🟡 部分完成 | 已有 ContextItem 能力；仍需纳入 Formation Policy 和 Sync |
 | P1 | Document context ref | ✅ 已完成 | 右侧文档可加入 Task Context，并按引用 / Local Link 分流 |
 | P1 | Smoke tests | ⏳ 未开始 | 最小端到端验证 |

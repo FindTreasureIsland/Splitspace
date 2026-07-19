@@ -20,6 +20,7 @@ export const contextItemTypes = new Set<ContextItemType>([
 
 export const contextItemSources = new Set(['user', 'agent', 'system']);
 export const contributionStates = new Set(['raw', 'candidate', 'accepted', 'integrated', 'archived']);
+export const artifactTypes = new Set(['original_file', 'extracted_text', 'markdown_snapshot', 'json_snapshot', 'thumbnail', 'index_manifest']);
 
 export const taskContextRelations = new Set<TaskContextRelation>(['input', 'output', 'reference']);
 export const workspaceStatuses = new Set<WorkspaceStatus>(['active', 'archived', 'deleted']);

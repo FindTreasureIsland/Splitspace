@@ -4,7 +4,7 @@ import { SplitspaceServerApp } from './app.js';
 
 const env = readEnv();
 const store = new JsonDataStore(env.dataFilePath);
-const app = new SplitspaceServerApp(store);
+const app = new SplitspaceServerApp(store, env);
 const server = app.createHttpServer();
 
 server.listen(env.port, () => {
