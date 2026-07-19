@@ -1,10 +1,18 @@
 import { spawn } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ClaudeChatMessage, ClaudeSendRequest, ClaudeStreamEvent } from '../../shared/domain.js';
 
 export class ClaudeRuntimeService {
   runTurn(runId: string, request: ClaudeSendRequest, emit: (event: ClaudeStreamEvent) => void) {
     const workspacePath = path.resolve(request.workspacePath || process.cwd());
+    const workspaceError = validateWorkspacePath(workspacePath);
+    if (workspaceError) {
+      emit({ runId, type: 'turn_started' });
+      emit({ runId, type: 'error', error: workspaceError });
+      return;
+    }
+
     const input = buildClaudeInput(request);
     const args = buildClaudeArgs(request, runId);
 
@@ -66,10 +74,35 @@ export class ClaudeRuntimeService {
         runId,
         type: 'error',
         exitCode,
-        error: stderr.trim() || `Claude Code exited with code ${exitCode ?? 'unknown'}`
+        error: stderr.trim() || createClaudeExitMessage(exitCode, workspacePath)
       });
     });
   }
+}
+
+function validateWorkspacePath(workspacePath: string) {
+  try {
+    if (!existsSync(workspacePath)) {
+      return `Claude Code cannot start because the workspace path does not exist: ${workspacePath}`;
+    }
+
+    if (!statSync(workspacePath).isDirectory()) {
+      return `Claude Code cannot start because the workspace path is not a directory: ${workspacePath}`;
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `Claude Code cannot start because Splitspace cannot access the workspace path: ${workspacePath}. ${message}`;
+  }
+
+  return null;
+}
+
+function createClaudeExitMessage(exitCode: number | null, workspacePath: string) {
+  if (typeof exitCode === 'number' && exitCode < 0) {
+    return `Claude Code failed to start in workspace ${workspacePath}. Please verify the workspace directory exists and the claude CLI is available in the shell PATH.`;
+  }
+
+  return `Claude Code exited with code ${exitCode ?? 'unknown'}`;
 }
 
 function buildClaudeArgs(request: ClaudeSendRequest, runId: string) {

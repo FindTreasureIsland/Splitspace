@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import type { FileNode, UpdateWorkspaceSettingsRequest, Workspace } from '../../shared/domain.js';
 
@@ -92,6 +93,53 @@ export class WorkspaceService {
     return workspace;
   }
 
+  upsertRemoteWorkspace(request: { remoteWorkspaceId: string; name: string; serverBaseUrl: string; serverAuthToken: string; syncClientId: string }) {
+    const rootPath = path.join(this.getRemoteWorkspaceRootPath(), request.remoteWorkspaceId);
+    mkdirSync(rootPath, { recursive: true });
+
+    const existing = this.state.workspaces.find((workspace) => workspace.settings?.remoteWorkspaceId === request.remoteWorkspaceId);
+    if (existing) {
+      existing.name = request.name;
+      existing.rootPath = rootPath;
+      existing.syncState = 'synced';
+      existing.settings = {
+        ...existing.settings,
+        serverBaseUrl: request.serverBaseUrl,
+        serverAuthToken: request.serverAuthToken,
+        syncClientId: request.syncClientId,
+        remoteWorkspaceId: request.remoteWorkspaceId
+      };
+      this.writeStore();
+      return existing;
+    }
+
+    const now = new Date().toISOString();
+    const workspace: Workspace = {
+      id: `workspace-remote-${request.remoteWorkspaceId}`,
+      name: request.name,
+      rootPath,
+      displayPath: `remote://${request.name}`,
+      ownerId: 'remote',
+      syncState: 'synced',
+      settings: {
+        ignoredGlobs: [],
+        defaultRuntimeProfileId: 'engine-codex',
+        serverBaseUrl: request.serverBaseUrl,
+        serverAuthToken: request.serverAuthToken,
+        syncClientId: request.syncClientId,
+        remoteWorkspaceId: request.remoteWorkspaceId
+      },
+      createdAt: now,
+      lastOpenedAt: now,
+      fileCount: 0,
+      sessionCount: 0
+    };
+    this.state.workspaces.push(workspace);
+    this.state.activeWorkspaceId = this.state.activeWorkspaceId || workspace.id;
+    this.writeStore();
+    return workspace;
+  }
+
   deleteWorkspace(workspaceId: string) {
     const workspaceIndex = this.state.workspaces.findIndex((workspace) => workspace.id === workspaceId);
     if (workspaceIndex === -1) {
@@ -162,26 +210,19 @@ export class WorkspaceService {
       const parsed = JSON.parse(rawValue) as Partial<WorkspaceStoreState>;
       const deletedWorkspaceIds = Array.isArray(parsed.deletedWorkspaceIds) ? parsed.deletedWorkspaceIds.filter((id): id is string => typeof id === 'string') : [];
       const persistedWorkspaces = Array.isArray(parsed.workspaces) ? parsed.workspaces.filter(isWorkspaceLike).filter(isUserWorkspace).map(normalizeWorkspace) : [];
-      const seedDefaults = seedWorkspaces.filter(isUserWorkspace).filter((workspace) => !deletedWorkspaceIds.includes(workspace.id)).map(normalizeWorkspace);
-      const workspaces = mergeSeedAndPersistedWorkspaces(seedDefaults, persistedWorkspaces);
+      const workspaces = persistedWorkspaces;
       const activeWorkspaceId = typeof parsed.activeWorkspaceId === 'string' && workspaces.some((workspace) => workspace.id === parsed.activeWorkspaceId)
         ? parsed.activeWorkspaceId
-        : seedActiveWorkspaceId && workspaces.some((workspace) => workspace.id === seedActiveWorkspaceId)
-          ? seedActiveWorkspaceId
-          : workspaces[0]?.id ?? '';
+        : workspaces[0]?.id ?? '';
 
-      if (workspaces.length > 0) {
-        return { version: 1, activeWorkspaceId, workspaces, deletedWorkspaceIds };
-      }
+      return { version: 1, activeWorkspaceId, workspaces, deletedWorkspaceIds };
     } catch {
-      // Fall through to seed data.
+      // New user data directories intentionally start with no registered workspaces.
     }
 
-    const workspaces = seedWorkspaces.filter(isUserWorkspace).map(normalizeWorkspace);
-    const activeWorkspaceId = seedActiveWorkspaceId && workspaces.some((workspace) => workspace.id === seedActiveWorkspaceId)
-      ? seedActiveWorkspaceId
-      : workspaces[0]?.id ?? '';
-    return { version: 1, activeWorkspaceId, workspaces, deletedWorkspaceIds: [] };
+    void seedWorkspaces;
+    void seedActiveWorkspaceId;
+    return { version: 1, activeWorkspaceId: '', workspaces: [], deletedWorkspaceIds: [] };
   }
 
   private writeStore() {
@@ -215,6 +256,10 @@ export class WorkspaceService {
   private createDisplayPath(rootPath: string) {
     const base = path.basename(rootPath) || rootPath;
     return `./${base}`;
+  }
+
+  private getRemoteWorkspaceRootPath() {
+    return path.join(os.homedir(), 'Downloads', 'Splitspace', 'remote-workspaces');
   }
 }
 

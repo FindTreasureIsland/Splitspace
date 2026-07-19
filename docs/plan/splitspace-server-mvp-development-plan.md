@@ -155,12 +155,12 @@ Client 需要区分 Workspace 级 ContextItem Feed 和 Task 级 ContextItem 引�
 
 | 编号 | 工作项 | 当前状态 | 验收标准 |
 |---|---|---|---|
-| S0-4.1 | Sync push API | ✅ 已完成 | `POST /sync/push` 支持 context_item、task_context_link；保留 ContextItem sourceTaskId/sourceContextItemIds/contributionState，artifact metadata 进入 Phase 4.5 |
-| S0-4.2 | Sync pull API | ✅ 已完成 | `GET /sync/pull?workspaceId&afterVersion` 返回 ContextItem、TaskContextLink 增量 changes；artifact / WorkspaceContextPack metadata 进入后续阶段 |
+| S0-4.1 | Sync push API | ✅ 已完成 | `POST /sync/push` 支持 context_item、task_context_link；保留 ContextItem sourceTaskId/sourceContextItemIds/contributionState，并允许同 ID ContextItem 幂等补写 metadata |
+| S0-4.2 | Sync pull API | ✅ 已完成 | `GET /sync/pull?workspaceId&afterVersion` 返回 ContextItem、TaskContextLink、Artifact metadata 增量 changes；WorkspaceContextPack metadata 进入 Phase 5 |
 | S0-4.3 | Sync ack API | ✅ 已完成 | Client 可上报已处理的 serverVersion |
 | S0-4.4 | Idempotency | ✅ 已完成 | 相同 clientId + outboxItemId 重试不会重复写入 |
 | S0-4.5 | Delete / tombstone 同步 | ✅ 已完成 | 删除用 tombstone 同步，其他成员可收到删除状态 |
-| S0-4.6 | Conflict policy | ✅ 已完成 | MVP append-only，ContextItem 不覆盖更新；状态变化使用 tombstone 或新版本记录，冲突以 serverVersion 排序 |
+| S0-4.6 | Conflict policy | ✅ 已完成 | MVP 以 serverVersion 排序；ContextItem 同 ID push 作为幂等更新，用于补写 artifact 引用；删除仍使用 tombstone |
 
 ### 8.3 验收场景
 
@@ -180,15 +180,15 @@ Client 需要区分 Workspace 级 ContextItem Feed 和 Task 级 ContextItem 引�
 
 | 编号 | 工作项 | 当前状态 | 验收标准 |
 |---|---|---|---|
-| S0-4.5.1 | SharedContextArtifact schema | ⏳ 未开始 | 表字段包含 contextItemId、artifactType、storageKey、hash、mimeType、status |
-| S0-4.5.2 | Local artifact store | ⏳ 未开始 | dev 环境把文件保存到 `server/.data/artifacts` |
-| S0-4.5.3 | Init upload API | ⏳ 未开始 | `POST /artifacts/init-upload` 创建 pending artifact |
-| S0-4.5.4 | Upload content API | ⏳ 未开始 | 支持上传原始文件内容并校验 size/hash |
-| S0-4.5.5 | Complete upload API | ⏳ 未开始 | 上传完成后 artifact 状态变为 uploaded |
-| S0-4.5.6 | Download artifact API | ⏳ 未开始 | 成员可下载同 workspace artifact |
-| S0-4.5.7 | Artifact metadata sync | ⏳ 未开始 | Sync pull 可返回 artifact metadata 变化 |
-| S0-4.5.8 | Artifact stale 标记 | ⏳ 未开始 | 新 hash 上传后旧 artifact 标记 stale 或保留版本 |
-| S0-4.5.9 | Artifact 安全限制 | ⏳ 未开始 | 拦截敏感文件类型、超大文件和未授权 contextItemId |
+| S0-4.5.1 | SharedContextArtifact schema | ✅ 已完成 | 表字段包含 contextItemId、artifactType、storageKey、hash、mimeType、status |
+| S0-4.5.2 | Local artifact store | ✅ 已完成 | dev 环境把文件保存到 `server/.data/artifacts`，可通过 `SPLITSPACE_ARTIFACT_ROOT` 配置 |
+| S0-4.5.3 | Init upload API | ✅ 已完成 | `POST /workspaces/:workspaceId/artifacts/init-upload` 创建 pending artifact |
+| S0-4.5.4 | Upload content API | ✅ 已完成 | `PUT /workspaces/:workspaceId/artifacts/:artifactId/content` 支持上传原始文件内容并校验 size/hash |
+| S0-4.5.5 | Complete upload API | ✅ 已完成 | 上传完成后 artifact 状态变为 uploaded |
+| S0-4.5.6 | Download artifact API | ✅ 已完成 | 成员可读取 metadata 并下载同 workspace artifact content |
+| S0-4.5.7 | Artifact metadata sync | ✅ 已完成 | Sync pull 可返回 `artifact_metadata` 变化 |
+| S0-4.5.8 | Artifact stale 标记 | ✅ 已完成 | 新 hash 上传后旧 uploaded artifact 标记 stale，保留旧版本可回溯 |
+| S0-4.5.9 | Artifact 安全限制 | ✅ 已完成 | 拦截敏感文件类型、超大文件和未授权 contextItemId |
 
 ### 9.3 验收场景
 
@@ -207,17 +207,17 @@ Client 需要区分 Workspace 级 ContextItem Feed 和 Task 级 ContextItem 引�
 
 | 编号 | 工作项 | 当前状态 | 验收标准 |
 |---|---|---|---|
-| S0-5.1 | Server System Agent adapter | ⏳ 未开始 | 封装 Server System Agent 调用，支持 workspace_context_pack / summary / qa / risk / pending_decision |
-| S0-5.2 | SystemAgentRun schema | ⏳ 未开始 | 记录 inputContextItemIds、inputArtifactIds、outputContextItemId、packType、status、error |
-| S0-5.3 | WorkspaceContextPack API | ⏳ 未开始 | `POST /workspaces/:id/system-agent/context-pack` 生成 summary/detail/evidence，并写 `workspace_context_pack` ContextItem |
-| S0-5.4 | Workspace QA API | ⏳ 未开始 | `POST /workspaces/:id/system-agent/qa` 基于 WorkspaceContextPack、ContextItem 和 Artifact 回答问题 |
-| S0-5.5 | Risk / Pending Decision | ⏳ 未开始 | Server System Agent 可基于 WorkspaceContextPack 生成风险和待决事项 ContextItem / InboxItem |
-| S0-5.6 | InboxItem schema | ⏳ 未开始 | 支持 unread/read/resolved/dismissed 状态 |
-| S0-5.7 | Inbox API | ⏳ 未开始 | list/get/update/reply 可用 |
-| S0-5.8 | Inbox dispatcher | ⏳ 未开始 | 根据 workspace members、source task、priority 分发给成员 |
+| S0-5.1 | Server System Agent adapter | ✅ 已完成 | 已新增 Pi-compatible System Agent adapter；默认本地确定性实现；设置 `SPLITSPACE_SYSTEM_AGENT_RUNTIME=pi` 后可使用 `@earendil-works/pi-agent-core` / `@earendil-works/pi-ai` 调用 |
+| S0-5.2 | SystemAgentRun schema | ✅ 已完成 | 记录 inputContextItemIds、inputArtifactIds、outputContextItemId、packType、status、error |
+| S0-5.3 | WorkspaceContextPack API | ✅ 已完成 | `POST /workspaces/:id/system-agent/context-pack` 生成 summary/detail/evidence，并写 `workspace_context_pack` ContextItem |
+| S0-5.4 | Workspace QA API | ✅ 已完成 | `POST /workspaces/:id/system-agent/qa` 基于 WorkspaceContextPack、ContextItem 和 Artifact 回答问题 |
+| S0-5.5 | Risk / Pending Decision | ✅ 已完成 | Server System Agent 可基于 WorkspaceContextPack 生成风险和待决事项 ContextItem / InboxItem |
+| S0-5.6 | InboxItem schema | ✅ 已完成 | 支持 unread/read/resolved/dismissed 状态 |
+| S0-5.7 | Inbox API | ✅ 已完成 | list/get/update/reply 可用 |
+| S0-5.8 | Inbox dispatcher | ✅ 已完成 | 根据 workspace members、source task、priority 分发给成员 |
 | S1-5.9 | Context updated job | ⏳ 未开始 | Context 同步后可触发 summary/risk job，P1 可延后 |
 | S1-5.10 | Daily focus job | ⏳ 未开始 | 定时生成 daily focus，P1 可延后 |
-| S0-5.11 | Context pack pull support | ⏳ 未开始 | Sync pull 可返回最新 WorkspaceContextPack metadata，Client 新建 Task 可选择空 / 摘要 / 详细继承 |
+| S0-5.11 | Context pack pull support | 🟡 部分完成 | Sync pull 可返回 `workspace_context_pack` ContextItem；Client 当前默认注入 Workspace Context，空 / 摘要 / 详细选择仍待 UI 配置 |
 
 ### 10.3 验收场景
 
@@ -227,19 +227,34 @@ Client 需要区分 Workspace 级 ContextItem Feed 和 Task 级 ContextItem 引�
 4. Client Inbox pull 后看到该消息。
 5. 用户在 Inbox 中追问 QA，Server 返回回答并保留来源 Context。
 
+### 10.4 本地 Pi Agent 对接测试
+
+默认运行时仍为 `local`，便于无模型凭据时演示。验证真实 Pi Agent 时设置：
+
+```bash
+SPLITSPACE_SYSTEM_AGENT_RUNTIME=pi \
+SPLITSPACE_SYSTEM_AGENT_PROVIDER=anthropic \
+SPLITSPACE_SYSTEM_AGENT_MODEL=claude-3-7-sonnet-20250219 \
+ANTHROPIC_API_KEY=... \
+npm run server:dev
+```
+
+如果使用其他 provider，可通过 `SPLITSPACE_SYSTEM_AGENT_PROVIDER`、`SPLITSPACE_SYSTEM_AGENT_MODEL` 和 `SPLITSPACE_SYSTEM_AGENT_API_KEY_ENV` 指向对应模型与 API Key 环境变量。Pi Agent 只接收 Server 整理后的 ContextItem / Artifact metadata 输入，不开放文件、进程或网络工具。
+如需使用代理或兼容网关，可额外设置 `SPLITSPACE_SYSTEM_AGENT_BASE_URL` 覆盖 Pi model 的默认 baseUrl；如果第三方模型名不在 Pi 内置模型表中，使用 `SPLITSPACE_SYSTEM_AGENT_MODEL` 选择协议模板，并用 `SPLITSPACE_SYSTEM_AGENT_MODEL_ID` 覆盖实际发送给网关的模型名。
+
 ## 11. Server Phase 6：测试、部署与硬化
 
 ### 11.1 工作项
 
 | 编号 | 工作项 | 当前状态 | 验收标准 |
 |---|---|---|---|
-| S0-6.1 | API unit tests | ⏳ 未开始 | Auth、Workspace、Context、Sync、Artifact、Inbox 基础测试 |
-| S0-6.2 | Sync integration tests | ⏳ 未开始 | 覆盖 push/pull/idempotency/tombstone |
-| S0-6.3 | Artifact tests | ⏳ 未开始 | 覆盖 upload/download/hash/permission/security reject |
-| S0-6.4 | Server System Agent contract tests | ⏳ 未开始 | mock Server System Agent 下验证 WorkspaceContextPack、summary、qa 输出格式 |
-| S0-6.5 | Client-server smoke test | ⏳ 未开始 | 一个脚本跑通 ContextItem push → artifact upload → WorkspaceContextPack → Inbox |
-| S0-6.6 | Local dev seed | ⏳ 未开始 | 生成测试用户、workspace、context、inbox 数据 |
-| S0-6.7 | Deployment docs | ⏳ 未开始 | README 说明本地启动、环境变量、数据目录、重置方式 |
+| S0-6.1 | API unit tests | ✅ 已完成 | `npm run server:test` 覆盖 Auth、Workspace、Context、Sync、Artifact、Inbox 基础路径 |
+| S0-6.2 | Sync integration tests | ✅ 已完成 | `npm run server:test` 覆盖 push/pull/idempotency/ack 与失败校验 |
+| S0-6.3 | Artifact tests | ✅ 已完成 | `npm run server:test` 覆盖 upload/download/hash/security reject |
+| S0-6.4 | Server System Agent contract tests | ✅ 已完成 | `npm run server:test` 在 local System Agent 下验证 WorkspaceContextPack、Inbox、QA 回复输出 |
+| S0-6.5 | Client-server smoke test | ✅ 已完成 | `npm run server:smoke` 跑通 ContextItem → artifact upload → WorkspaceContextPack → Inbox → QA |
+| S0-6.6 | Local dev seed | ✅ 已完成 | `npm run server:seed` 生成测试用户、workspace、context、artifact、context pack、inbox 数据 |
+| S0-6.7 | Deployment docs | ✅ 已完成 | README 已说明本地启动、环境变量、Server 测试、Electron smoke、MVP smoke、seed 命令 |
 
 ## 12. 推荐实现顺序
 

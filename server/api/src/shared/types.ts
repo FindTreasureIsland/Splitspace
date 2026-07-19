@@ -24,8 +24,16 @@ export type ContextItemType =
 export type ContextItemSource = 'user' | 'agent' | 'system';
 export type ContextContributionState = 'raw' | 'candidate' | 'accepted' | 'integrated' | 'archived';
 export type TaskContextRelation = 'input' | 'output' | 'reference';
-export type SyncEntityType = 'context_item' | 'task_context_link';
+export type SyncEntityType = 'context_item' | 'task_context_link' | 'artifact_metadata';
 export type SyncOperation = 'create' | 'delete';
+export type SharedContextArtifactType = 'original_file' | 'extracted_text' | 'markdown_snapshot' | 'json_snapshot' | 'thumbnail' | 'index_manifest';
+export type SharedContextArtifactStatus = 'pending' | 'uploaded' | 'stale' | 'failed' | 'deleted';
+export type SystemAgentRunKind = 'workspace_context_pack' | 'summary' | 'qa' | 'risk' | 'pending_decision' | 'daily_focus';
+export type SystemAgentRunStatus = 'queued' | 'running' | 'success' | 'failed';
+export type WorkspaceContextPackType = 'summary' | 'detail' | 'evidence';
+export type InboxItemType = 'summary' | 'risk' | 'pending_decision' | 'mention' | 'task_update' | 'qa';
+export type InboxItemStatus = 'unread' | 'read' | 'resolved' | 'dismissed';
+export type InboxItemPriority = 'low' | 'normal' | 'high' | 'urgent';
 
 export interface User {
   id: UserId;
@@ -89,6 +97,21 @@ export interface ServerTaskContextLink {
   serverVersion: number;
 }
 
+export interface ServerSharedContextArtifact {
+  id: string;
+  workspaceId: WorkspaceId;
+  contextItemId: ContextItemId;
+  artifactType: SharedContextArtifactType;
+  storageKey: string;
+  contentHash: string;
+  byteSize: number;
+  mimeType: string;
+  uploadedBy: UserId;
+  uploadedAt: string;
+  status: SharedContextArtifactStatus;
+  serverVersion: number;
+}
+
 export interface SyncAck {
   workspaceId: WorkspaceId;
   clientId: string;
@@ -106,12 +129,56 @@ export interface SyncOutboxRecord {
   createdAt: string;
 }
 
+export interface ServerSystemAgentRun {
+  id: string;
+  workspaceId: WorkspaceId;
+  kind: SystemAgentRunKind;
+  packType?: WorkspaceContextPackType;
+  inputContextItemIds: ContextItemId[];
+  inputArtifactIds: string[];
+  outputContextItemId?: ContextItemId;
+  status: SystemAgentRunStatus;
+  error?: string;
+  prompt?: string;
+  result?: Record<string, unknown>;
+  createdBy: UserId;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface ServerInboxReply {
+  id: string;
+  authorUserId: UserId;
+  body: string;
+  createdAt: string;
+  sourceSystemAgentRunId?: string;
+}
+
+export interface ServerInboxItem {
+  id: string;
+  workspaceId: WorkspaceId;
+  recipientUserId: UserId;
+  type: InboxItemType;
+  status: InboxItemStatus;
+  priority: InboxItemPriority;
+  title: string;
+  body: string;
+  sourceContextItemId?: ContextItemId;
+  sourceSystemAgentRunId?: string;
+  createdAt: string;
+  updatedAt: string;
+  replies?: ServerInboxReply[];
+}
+
 export interface ServerState {
   users: User[];
   workspaces: ServerWorkspace[];
   workspaceMembers: WorkspaceMember[];
   contextItems: ServerContextItem[];
   taskContextLinks: ServerTaskContextLink[];
+  sharedContextArtifacts: ServerSharedContextArtifact[];
+  systemAgentRuns: ServerSystemAgentRun[];
+  inboxItems: ServerInboxItem[];
   syncAcks: SyncAck[];
   syncOutboxRecords: SyncOutboxRecord[];
   workspaceVersionCounters: Record<WorkspaceId, number>;
@@ -125,5 +192,5 @@ export interface SyncChange {
   entityType: SyncEntityType;
   operation: SyncOperation;
   serverVersion: number;
-  entity: ServerContextItem | ServerTaskContextLink;
+  entity: ServerContextItem | ServerTaskContextLink | ServerSharedContextArtifact;
 }

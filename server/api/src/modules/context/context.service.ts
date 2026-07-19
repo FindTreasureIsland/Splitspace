@@ -71,8 +71,25 @@ export class ContextService {
       updatedAt: timestamp,
       serverVersion: this.store.nextWorkspaceVersion(state, workspaceId),
     };
-    if (state.contextItems.some((candidate) => candidate.workspaceId === workspaceId && candidate.id === item.id)) {
-      throw conflict('Context item already exists', 'context_item_exists');
+    const existing = state.contextItems.find((candidate) => candidate.workspaceId === workspaceId && candidate.id === item.id);
+    if (existing) {
+      Object.assign(existing, {
+        type: item.type,
+        sourceId: item.sourceId,
+        taskId: item.taskId,
+        sourceTaskId: item.sourceTaskId,
+        sourceMessageId: item.sourceMessageId,
+        sourceAgentRunId: item.sourceAgentRunId,
+        sourceContextItemIds: item.sourceContextItemIds,
+        source: item.source,
+        contributionState: item.contributionState,
+        summary: item.summary,
+        payload: item.payload,
+        updatedAt: timestamp,
+        deletedAt: undefined,
+        serverVersion: item.serverVersion,
+      });
+      return existing;
     }
     state.contextItems.push(item);
     return item;

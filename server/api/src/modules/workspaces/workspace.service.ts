@@ -5,6 +5,10 @@ import type { ServerState, ServerWorkspace, User, WorkspaceMember, WorkspaceMemb
 
 export class WorkspaceService {
   listForUser(state: ServerState, userId: string): ServerWorkspace[] {
+    if (areTeamWorkspacesVisibleToAll()) {
+      void userId;
+      return state.workspaces.filter((workspace) => workspace.status !== 'deleted');
+    }
     const workspaceIds = new Set(
       state.workspaceMembers
         .filter((member) => member.userId === userId && member.status === 'active')
@@ -41,6 +45,10 @@ export class WorkspaceService {
   }
 
   getVisible(state: ServerState, workspaceId: string, userId: string): ServerWorkspace {
+    if (areTeamWorkspacesVisibleToAll()) {
+      void userId;
+      return this.getExistingWorkspace(state, workspaceId);
+    }
     this.assertActiveMember(state, workspaceId, userId);
     return this.getExistingWorkspace(state, workspaceId);
   }
@@ -119,6 +127,21 @@ export class WorkspaceService {
     const member = state.workspaceMembers.find(
       (candidate) => candidate.workspaceId === workspaceId && candidate.userId === userId && candidate.status === 'active',
     );
+    if (!member && areTeamWorkspacesVisibleToAll()) {
+      const timestamp = nowIso();
+      const teamMember: WorkspaceMember = {
+        id: createId('wsm'),
+        workspaceId,
+        userId,
+        role: 'member',
+        status: 'active',
+        joinedAt: timestamp,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      state.workspaceMembers.push(teamMember);
+      return teamMember;
+    }
     if (!member) throw forbidden();
     return member;
   }
@@ -148,4 +171,8 @@ export class WorkspaceService {
     }
     return value as WorkspaceMemberStatus;
   }
+}
+
+function areTeamWorkspacesVisibleToAll() {
+  return process.env.SPLITSPACE_TEAM_WORKSPACES_VISIBLE_TO_ALL !== 'false';
 }

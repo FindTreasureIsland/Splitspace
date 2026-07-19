@@ -27,11 +27,13 @@ export type ContextContributionState = 'raw' | 'candidate' | 'accepted' | 'integ
 export type TaskContextFormationMode = 'off' | 'candidate' | 'auto';
 export type TaskContextRelation = 'input' | 'output' | 'reference';
 export type LocalContextLinkStatus = 'available' | 'changed' | 'missing' | 'permission_denied';
-export type InboxItemType = 'summary' | 'risk' | 'pending_decision' | 'mention' | 'task_update';
+export type InboxItemType = 'summary' | 'risk' | 'pending_decision' | 'mention' | 'task_update' | 'qa';
 export type InboxItemStatus = 'unread' | 'read' | 'resolved' | 'dismissed';
 export type InboxItemPriority = 'low' | 'normal' | 'high' | 'urgent';
 export type SyncOperation = 'create' | 'update' | 'delete';
 export type SyncOutboxStatus = 'pending' | 'syncing' | 'synced' | 'failed';
+export type SharedContextArtifactType = 'original_file' | 'extracted_text' | 'markdown_snapshot' | 'json_snapshot' | 'thumbnail' | 'index_manifest';
+export type SharedContextArtifactStatus = 'pending' | 'uploaded' | 'stale' | 'failed' | 'deleted';
 
 export interface Workspace {
   id: string;
@@ -56,6 +58,8 @@ export interface WorkspaceSettings {
   remoteWorkspaceId?: string;
   syncClientId?: string;
   lastPulledServerVersion?: number;
+  syncIntervalMs?: number;
+  inboxSyncIntervalMs?: number;
 }
 
 export interface TaskContextFormationPolicy {
@@ -274,10 +278,25 @@ export interface LocalContextLink {
   checkedAt?: string;
 }
 
+export interface SharedContextArtifact {
+  id: string;
+  workspaceId: string;
+  contextItemId: string;
+  artifactType: SharedContextArtifactType;
+  storageKey: string;
+  contentHash: string;
+  byteSize: number;
+  mimeType: string;
+  uploadedBy: string;
+  uploadedAt: string;
+  status: SharedContextArtifactStatus;
+  serverVersion?: number;
+}
+
 export interface SyncOutboxItem {
   id: string;
   workspaceId: string;
-  entityType: 'workspace' | 'task' | 'task_run' | 'message' | 'context_item' | 'task_context_link' | 'inbox_item';
+  entityType: 'workspace' | 'task' | 'task_run' | 'message' | 'context_item' | 'task_context_link' | 'artifact_metadata' | 'inbox_item';
   entityId: string;
   operation: SyncOperation;
   payload: Record<string, unknown>;
@@ -388,6 +407,27 @@ export interface UpdateInboxItemStatusRequest {
   status: InboxItemStatus;
 }
 
+export interface ReplyToInboxItemRequest {
+  workspaceId: string;
+  inboxItemId: string;
+  body: string;
+}
+
+export interface InboxReplyResult {
+  item?: InboxItem;
+  userReply?: {
+    id: string;
+    body: string;
+    createdAt: string;
+  };
+  agentReply?: {
+    id: string;
+    body: string;
+    createdAt: string;
+  };
+  answer?: string;
+}
+
 export interface SyncStatus {
   workspaceId?: string;
   pending: number;
@@ -405,6 +445,7 @@ export interface SyncResult {
   pulled?: number;
   lastServerVersion?: number;
   error?: string;
+  warning?: string;
 }
 
 export interface FileNode {
@@ -566,6 +607,7 @@ export interface SplitspaceApi {
     createItem: (request: CreateContextItemRequest) => Promise<ContextItem>;
     listTaskLinks: (request: { workspaceId: string; taskId: string }) => Promise<TaskContextLink[]>;
     createTaskLink: (request: CreateTaskContextLinkRequest) => Promise<TaskContextLink>;
+    linkWorkspaceToTask: (request: { workspaceId: string; taskId: string }) => Promise<TaskContextLink[]>;
     deleteTaskLink: (request: DeleteTaskContextLinkRequest) => Promise<TaskContextLink | null>;
     listLocalLinks: (workspaceId?: string) => Promise<LocalContextLink[]>;
     addDocumentToTask: (request: AddDocumentToTaskContextRequest) => Promise<AddDocumentToTaskContextResult>;
@@ -576,11 +618,14 @@ export interface SplitspaceApi {
   inbox: {
     listItems: (request?: ListInboxItemsRequest) => Promise<InboxItem[]>;
     updateStatus: (request: UpdateInboxItemStatusRequest) => Promise<InboxItem | null>;
+    reply: (request: ReplyToInboxItemRequest) => Promise<InboxReplyResult>;
   };
   sync: {
     getStatus: (workspaceId?: string) => Promise<SyncStatus>;
     pushPending: (workspaceId?: string) => Promise<SyncResult>;
     pullUpdates: (workspaceId?: string) => Promise<SyncResult>;
+    waitForInboxUpdates: (workspaceId: string, timeoutMs?: number) => Promise<SyncResult>;
+    bootstrapTeamWorkspaces: () => Promise<SyncResult>;
   };
   getSnapshot: () => Promise<SplitspaceSnapshot>;
   getSessionState: () => Promise<PersistedSessionState | null>;

@@ -14,10 +14,18 @@
     "electron:dev": "npm run build:electron && concurrently -k \"npm run dev\" \"wait-on http://127.0.0.1:5173 && NODE_ENV=development electron .\"",
     "build": "tsc && vite build && tsc -p tsconfig.electron.json",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "electron:dev:second-user": "npm run build:electron && node scripts/electron-second-user.mjs",
+    "server:test": "npm run server:build && node --test server/api/tests/*.test.mjs",
+    "test": "npm run typecheck && npm run server:test",
+    "server:smoke": "npm run server:build && node scripts/server-mvp-smoke.mjs",
+    "server:seed": "node scripts/server-dev-seed.mjs",
+    "electron:smoke": "npm run build && node scripts/electron-smoke.mjs"
   },
   "main": "dist/main/main.js",
   "dependencies": {
+    "@earendil-works/pi-agent-core": "^0.74.2",
+    "@earendil-works/pi-ai": "^0.74.2",
     "@uiw/react-md-editor": "^4.1.1",
     "@vitejs/plugin-react": "^4.6.0",
     "@xterm/addon-fit": "^0.11.0",
